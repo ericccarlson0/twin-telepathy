@@ -1,1 +1,77 @@
 # twin-telepathy
+
+Contrastive Weight Steering for Digital Twins: **amplify** weights that are important on an author's writing but not on a contrast corpus; **suppress** those that are important on a contrast corpus but not on an author's writing.
+
+```
+S_pos = |W| * rms(x | target author)
+S_neg = |W| * rms(x | contrast corpus)
+amp   = top_rho(S_pos) & ~top_rho(S_neg)  ->  W[amp] *= 1 + alpha
+sup   = top_rho(S_neg) & ~top_rho(S_pos)  ->  W[sup] *= 1 - beta
+```
+
+## Pseudo-Code
+
+Collect activations.
+Set scores to activation RMS (vector) broadcast over the output dim (axis=1, usually) of the weight matrix.
+```
+def collect_importance(texts):
+	stats = { layer: { ... } for layer in layers }
+	for layer in layers:
+		register_pre_hook(layer, lambda layer, x:
+            		# layer stats for "sum sq" += sum_over_tokens(x**2)
+            		# layer stats for "count" += num_tokens(x)
+		)
+	for text in texts:
+		model.forward(tokenize(text), no_grad=True)
+	remove_hooks()
+	scores = {}
+	for layer in layers:
+		rms = sqrt (stats[layer]["sum_sq"] / stats[layer]["count"])
+	w = layer.weight
+	scores[layer] = abs(w) * rms[None, :]
+```
+
+Modify model.
+```
+# positives = collect_importance(target_texts)
+# negatives = collect_importance(contrast_texts)
+rho = 0.01	# fraction of weights in each tail
+alpha = 0.10	# amp
+beta = 0.10	# sup
+
+for layer in layers:
+	w = layer.weight
+	pos = positives[layer]
+	neg = negatives[layer]
+
+	pos_top = top_fraction_masks(pos, rho)
+	neg_top = top_fraction_masks(neg, rho)
+
+	amp = pos_top & ~neg_top
+	sup = neg_top & ~pos_top
+
+	w[amp] *= (1 + alpha)
+	w[sup] *= (1 - beta)
+```
+
+Evaluate. etc.
+
+## Layout
+
+* `twin/models.py` loads HF model; finds steerable layers
+* `twin/importance.py` forward pre-hooks; computes per-input-feature `sum(x^2)` and `count`; scores
+* `twin/steering.py` top-rho (topk) masks, amp/sup sets, in-place edit, random-mask control
+* `twin/data.py` token chunks -> train / held-out split
+* `twin/evaluate.py` per-chunk held-out NLL for every author, statistics (paired deltas, selectivity, AUROC, etc.)
+* `twin/experiment.py` end-to-end pipeline over Hyperparameter Grid (rho, alpha, beta)
+* `twin/monitor.py` | run directory: `config.json`, `events.jsonl`, per-layer JSONL, results
+
+## Artifacts
+
+- `events.jsonl`: one line per step (data sizes, stats, baseline, eval).
+- `results.json`: per config × {contrastive, `random` control}: statistics computed using NLL (paired deltas, selectivity, AUROC, etc.)
+- `layers/masks_rho*.jsonl`: per layer: amp/sup counts, RMS log-ratio, etc.
+- `layers/edit_*.jsonl`: per layer
+- `nll_*.npz`: per-chunk NLLs for any further paired analysis
+
+Note that one of the **main comparisons** is the contrastive masks vs. the `random` control (the same number of amp/sup weights per layer, chosen at random).
