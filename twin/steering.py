@@ -1,0 +1,177 @@
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import torch
+from torch import nn
+
+from .importance import ActivationStats, importance_scores
+
+
+def top_fraction_indices(scores: torch.Tensor, rho: float) -> torch.Tensor:
+    """Return the flat indices of the top `rho` fraction of `scores`."""
+    flat = scores.reshape(-1)
+    k = int(round(rho * flat.numel()))
+    if k <= 0:
+        return torch.empty(0, dtype=torch.long, device=scores.device)
+    return torch.topk(flat, k, sorted=False).indices
+
+
+def top_fraction_mask(scores: torch.Tensor, rho: float) -> torch.Tensor:
+    mask = torch.zeros(scores.numel(), dtype=torch.bool, device=scores.device)
+    mask[top_fraction_indices(scores, rho)] = True
+    return mask.view(scores.shape)
+
+
+@dataclass
+class LayerMasks:
+    """Flat indices of the weights to AMPLIFY or SUPPRESS, per layer."""
+    amp: torch.Tensor
+    sup: torch.Tensor
+
+
+def _log_ratio_stats(rp: torch.Tensor, rn: torch.Tensor) -> dict:
+    eps = 1e-8
+    lr = torch.log((rp + eps) / (rn + eps))
+    return {
+        "rms_pos_mean": rp.mean().item(),
+        "rms_neg_mean": rn.mean().item(),
+        "rms_logratio_mean": lr.mean().item(),
+        "rms_logratio_absmean": lr.abs().mean().item(),
+        "rms_logratio_max": lr.max().item(),
+        "rms_logratio_min": lr.min().item(),
+    }
+
+
+def compute_masks(
+    layers: dict[str, nn.Module],
+    pos: ActivationStats,
+    neg: ActivationStats,
+    rho: float,
+) -> tuple[dict[str, LayerMasks], list[dict]]:
+    """amp = top_rho(S_pos) & ~top_rho(S_neg);  sup = top_rho(S_neg) & ~top_rho(S_pos).
+
+    Rank per layer (each layer contributes exactly rho of its weights to each tail).
+    Done in float32 on each weight's own device; indices stay on that device.
+    Returns masks plus one diagnostics dict per layer.
+    """
+    masks: dict[str, LayerMasks] = {}
+    diags: list[dict] = []
+    for i, (name, mod) in enumerate(layers.items()):
+        rp, rn = pos.rms(name), neg.rms(name)
+        s_pos = importance_scores(mod, rp)
+        s_neg = importance_scores(mod, rn)
+        p = top_fraction_mask(s_pos, rho).reshape(-1)
+        n = top_fraction_mask(s_neg, rho).reshape(-1)
+        amp = p & ~n
+        sup = n & ~p
+        masks[name] = LayerMasks(amp=amp.nonzero().squeeze(1), sup=sup.nonzero().squeeze(1))
+        # One device->host transfer for all counts.
+        k, inter, union, n_amp, n_sup = torch.stack(
+            [p.sum(), (p & n).sum(), (p | n).sum(), amp.sum(), sup.sum()]).tolist()
+        diags.append({
+            "layer": name, "idx": i, "kind": name.rsplit(".", 1)[-1],
+            "numel": p.numel(), "k": k,
+            "overlap": inter, "jaccard": inter / union if union else float("nan"),
+            "n_amp": n_amp, "n_sup": n_sup,
+            "frac_amp": n_amp / p.numel(), "frac_sup": n_sup / p.numel(),
+            **_log_ratio_stats(rp.float(), rn.float()),
+        })
+    return masks, diags
+
+
+def random_masks_like(
+    layers: dict[str, nn.Module], masks: dict[str, LayerMasks], seed: int = 0
+) -> dict[str, LayerMasks]:
+    """Control: same number of amp/sup weights per layer, chosen uniformly at random.
+
+    Sampled on each weight's device; reproducible for a given seed and device type.
+    """
+    gens: dict[torch.device, torch.Generator] = {}  # one per device (multi-GPU)
+    out = {}
+    for name, mask in masks.items():
+        w = layers[name].weight
+        if w.device not in gens:
+            gens[w.device] = torch.Generator(device=w.device).manual_seed(seed)
+        n = w.numel()
+        a, s = mask.amp.numel(), mask.sup.numel()
+        perm = torch.randperm(n, generator=gens[w.device], device=w.device)[: a + s]
+        out[name] = LayerMasks(amp=perm[:a].clone(), sup=perm[a:].clone())
+    return out
+
+
+@dataclass
+class EditRecord:
+    """The "Edit Record": everything needed to undo, re-apply, or save an edit exactly."""
+
+    layers: dict[str, nn.Module]
+    idx: dict[str, torch.Tensor] = field(default_factory=dict)  # on weight device
+    orig: dict[str, torch.Tensor] = field(default_factory=dict)
+    alpha: float = 0.0
+    beta: float = 0.0
+    diags: list[dict] = field(default_factory=list)
+    active: bool = True
+
+    def revert(self) -> None:
+        if not self.active:
+            raise RuntimeError("edit already reverted")
+        with torch.no_grad():
+            for name, idx in self.idx.items():
+                self.layers[name].weight.data.view(-1)[idx] = self.orig[name]
+        self.active = False
+
+    def save_delta(self, path: str | Path) -> None:
+        payload = {
+            name: {"idx": idx.cpu(), "new": self.layers[name].weight.data.view(-1)[idx].cpu()}
+            for name, idx in self.idx.items()
+        }
+        torch.save({"alpha": self.alpha, "beta": self.beta, "delta": payload}, path)
+
+
+@torch.no_grad()
+def apply_edit(
+    layers: dict[str, nn.Module],
+    masks: dict[str, LayerMasks],
+    alpha: float,
+    beta: float,
+) -> EditRecord:
+    """W[amp] *= (1 + alpha); W[sup] *= (1 - beta).
+    Returns an undo record. Note: in-place!
+    """
+    rec = EditRecord(layers=layers, alpha=alpha, beta=beta)
+    for name, mask in masks.items():
+        w = layers[name].weight
+        assert w.is_contiguous(), name
+        flat = w.data.view(-1)
+        amp = mask.amp.to(flat.device)
+        sup = mask.sup.to(flat.device)
+        idx = torch.cat([amp, sup])
+        rec.idx[name] = idx
+        rec.orig[name] = flat[idx].clone()
+        # pre-edit norm and mean absolute weight (float32, on device)
+        wn = w.detach().float().norm()
+        w_abs_mean = w.detach().float().abs().mean()
+        flat[amp] *= 1 + alpha
+        flat[sup] *= 1 - beta
+        # ||dW||_F / ||W||_F (Frobenius norms)
+        orig = rec.orig[name].float()
+        na = amp.numel()
+        ns = sup.numel()
+        d2 = (alpha**2) * orig[:na].square().sum() + (beta**2) * orig[na:].square().sum()
+        nan = torch.tensor(float("nan"), device=orig.device)
+        # One device->host transfer for all diagnostics.
+        d2, wn, w_abs_mean, amp_abs, sup_abs = torch.stack([
+            d2, wn, w_abs_mean,
+            orig[:na].abs().mean() if na else nan,
+            orig[na:].abs().mean() if ns else nan,
+        ]).tolist()
+        rec.diags.append({
+            "layer": name,
+            "rel_fro_change": math.sqrt(d2) / max(wn, 1e-12),
+            "amp_abs_mean": amp_abs,
+            "sup_abs_mean": sup_abs,
+            "w_abs_mean": w_abs_mean,
+        })
+    return rec
