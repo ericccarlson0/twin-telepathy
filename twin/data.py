@@ -28,6 +28,7 @@ class AuthorData:
     def fingerprint(self) -> str:
         h = hashlib.sha1()
         for c in self.train:
+            h.update(len(c).to_bytes(8, "little"))
             h.update(np.asarray(c, dtype=np.int64).tobytes())
         return h.hexdigest()[:12]
 

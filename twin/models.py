@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from pathlib import Path
 
 import torch
 from torch import nn
@@ -49,6 +50,20 @@ def load_model(name: str, device: str | None = None, dtype: str = "float32",
     model.eval()
     model.requires_grad_(False)
     return model, tok
+
+
+def model_revision(name: str) -> str | None:
+    if Path(name).is_dir():
+        return "local"
+    try:
+        from huggingface_hub import try_to_load_from_cache
+
+        path = try_to_load_from_cache(name, "config.json")
+    except Exception:
+        return None
+    if isinstance(path, str) and "/snapshots/" in path:
+        return Path(path).parent.name
+    return None
 
 
 def is_steerable(module: nn.Module) -> bool:
