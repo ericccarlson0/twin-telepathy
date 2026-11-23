@@ -1,0 +1,180 @@
+from __future__ import annotations
+
+import warnings
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import torch
+from torch import nn
+from tqdm.auto import tqdm
+
+from .models import input_axis
+
+
+@dataclass
+class ActivationStats:
+    sum_sq: dict[str, torch.Tensor] = field(default_factory=dict)  # float64, cpu, [in_features]
+    count: dict[str, int] = field(default_factory=dict)  # tokens seen by each layer
+    max_abs: dict[str, torch.Tensor] = field(default_factory=dict)  # float32, cpu (monitoring)
+    n_tokens: int = 0  # real (non-pad) tokens forwarded
+
+    def rms(self, name: str) -> torch.Tensor:
+        return (self.sum_sq[name] / max(self.count[name], 1)).sqrt()
+
+    def mean_sq(self, name: str) -> torch.Tensor:
+        return self.sum_sq[name] / max(self.count[name], 1)
+
+    @property
+    def layer_names(self) -> list[str]:
+        return list(self.sum_sq)
+
+    def __add__(self, other: "ActivationStats") -> "ActivationStats":
+        assert self.sum_sq.keys() == other.sum_sq.keys(), "layer sets differ"
+        return ActivationStats(
+            sum_sq={k: self.sum_sq[k] + other.sum_sq[k] for k in self.sum_sq},
+            count={k: self.count[k] + other.count[k] for k in self.count},
+            max_abs={k: torch.maximum(self.max_abs[k], other.max_abs[k]) for k in self.max_abs},
+            n_tokens=self.n_tokens + other.n_tokens,
+        )
+
+    def save(self, path: str | Path) -> None:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        torch.save(self.__dict__, path)
+
+    @classmethod
+    def load(cls, path: str | Path) -> "ActivationStats":
+        return cls(**torch.load(path, weights_only=False))
+
+
+def combine_stats(stats: list[ActivationStats], mode: str = "pooled") -> ActivationStats:
+    """Combine statistics across several corpora into one contrast set.
+
+    pooled:   token-weighted (basically, one big corpus)
+    balanced: each corpus contributes equally to mean(x^2)
+    """
+    if len(stats) == 1 or mode == "pooled":
+        out = stats[0]
+        for s in stats[1:]:
+            out = out + s
+        return out
+    if mode != "balanced":
+        raise ValueError(mode)
+    total = sum(stats[1:], stats[0])  # for counts / max_abs / n_tokens
+    for k in total.sum_sq:
+        mean_sq = torch.stack([s.mean_sq(k) for s in stats]).mean(0)
+        total.sum_sq[k] = mean_sq * total.count[k]
+    return total
+
+
+class _Collector:
+    """Forward pre-hooks to accumulate sum(x^2) over tokens."""
+
+    FLUSH_EVERY = 64  # move float32 device accumulators into float64 cpu totals
+
+    def __init__(self, layers: dict[str, nn.Module]):
+        self.layers = layers
+        self.row_mask: torch.Tensor | None = None  # float [B*T], 1 = real token
+        self.n_real = 0
+        self.dev_sum: dict[str, torch.Tensor] = {}
+        self.dev_max: dict[str, torch.Tensor] = {}
+        self.stats = ActivationStats()
+        self.handles: list = []
+        self._warned: set[str] = set()
+        self._batches = 0
+
+    def __enter__(self):
+        for name, mod in self.layers.items():
+            self.handles.append(mod.register_forward_pre_hook(self._make_hook(name)))
+        return self
+
+    def __exit__(self, *exc):
+        for h in self.handles:
+            h.remove()
+        self.handles.clear()
+        self.flush()
+
+    def _make_hook(self, name: str):
+        def hook(module, args):
+            x = args[0].detach()
+            x = x.reshape(-1, x.shape[-1]).float()
+            mask = self.row_mask
+            if mask is not None and mask.shape[0] == x.shape[0]:
+                sq = mask @ x.square()
+                cnt = self.n_real
+                amax = (x.abs() * mask[:, None]).amax(0)
+            else:
+                # e.g. MoE experts see a routed subset of tokens
+                if mask is not None and name not in self._warned:
+                    self._warned.add(name)
+                    warnings.warn(f"{name}: input rows != batch tokens; pad tokens not masked")
+                sq = x.square().sum(0)
+                cnt = x.shape[0]
+                amax = x.abs().amax(0)
+            if name in self.dev_sum:
+                self.dev_sum[name] += sq
+                torch.maximum(self.dev_max[name], amax, out=self.dev_max[name])
+            else:
+                self.dev_sum[name] = sq
+                self.dev_max[name] = amax
+            self.stats.count[name] = self.stats.count.get(name, 0) + cnt
+
+        return hook
+
+    def flush(self):
+        for name, s in self.dev_sum.items():
+            s64 = s.detach().cpu().double()
+            if name in self.stats.sum_sq:
+                self.stats.sum_sq[name] += s64
+            else:
+                self.stats.sum_sq[name] = s64
+            dev_max = self.dev_max[name].detach().cpu()
+            prev = self.stats.max_abs.get(name)
+            self.stats.max_abs[name] = dev_max if prev is None else torch.maximum(prev, dev_max)
+        self.dev_sum.clear()
+        self.dev_max.clear()
+
+    def step(self):
+        self._batches += 1
+        if self._batches % self.FLUSH_EVERY == 0:
+            self.flush()
+
+
+@torch.no_grad()
+def collect_activation_stats(
+    model: nn.Module,
+    layers: dict[str, nn.Module],
+    batches: Iterable[dict[str, torch.Tensor]],
+    desc: str = "collect",
+    total: int | None = None,
+) -> ActivationStats:
+    device = next(model.parameters()).device
+    # Skip the LM head (use the "base model") when we are not steering it.
+    out_emb = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
+    need_head = out_emb is not None and any(l is out_emb for l in layers.values())
+    fwd = model if (need_head or not hasattr(model, "base_model")) else model.base_model
+    was_training = model.training
+    model.eval()
+    try:
+        with _Collector(layers) as col:
+            for batch in tqdm(batches, desc=desc, total=total, leave=False):
+                ids = batch["input_ids"].to(device)
+                att_mask = batch["attention_mask"].to(device)
+                col.row_mask = att_mask.reshape(-1).float()
+                col.n_real = int(att_mask.sum())
+                col.stats.n_tokens += col.n_real
+                fwd(input_ids=ids, attention_mask=att_mask, use_cache=False)
+                col.step()
+    finally:
+        model.train(was_training)
+    missing = set(layers) - set(col.stats.sum_sq)
+    if missing:
+        raise RuntimeError(f"hooks not fired for: {sorted(missing)[:5]}...")
+    return col.stats
+
+
+def importance_scores(module: nn.Module, rms: torch.Tensor) -> torch.Tensor:
+    """S = |W| * rms broadcast, input-feature axis (float32, on the weight's device), to produce S_{ij} = |W_{ij}| E[a_j(x, t)^2]"""
+    w = module.weight.detach().float().abs()
+    r = rms.float().to(w.device)
+    return w * (r[None, :] if input_axis(module) == 1 else r[:, None])
