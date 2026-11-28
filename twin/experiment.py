@@ -30,17 +30,16 @@ from .steering import apply_edit, compute_masks, random_masks_like
 
 @dataclass
 class Config:
-    model: str = "Qwen/Qwen3.5-2B"
+    model: str = "Qwen/Qwen3-4B"
     data_dir: str = "data/authors"
     target: str = ""
     contrast: str = "others"  # "others" or a path to a <dir>/<name>/*.txt general corpus
-    pool: str = "pooled"  # how other authors' stats are merged: pooled | balanced
+    pool: str = "balanced"  # how other authors' stats are merged: balanced | pooled
     rho: list[float] = field(default_factory=lambda: [0.01])
     alpha: list[float] = field(default_factory=lambda: [0.10])
     beta: list[float] = field(default_factory=lambda: [0.10])
     max_len: int = 512
     heldout_frac: float = 0.1
-    max_train_tokens: int = 200_000  # per author, for stats
     max_heldout_chunks: int = 64  # per author, for eval
     batch_size: int = 8
     eval_batch_size: int = 4
@@ -109,7 +108,7 @@ def run(cfg: Config, model, tokenizer, corpus: dict | None = None) -> Path:
     authors: dict[str, AuthorData] = {}
     for author, docs in corpus.items():
         authors[author] = build_author_data(tokenizer, docs, author, cfg.max_len, cfg.heldout_frac,
-                                            cfg.max_train_tokens, cfg.max_heldout_chunks, cfg.seed)
+                                            cfg.max_heldout_chunks, cfg.seed)
         logger.log("author_data", author=author, n_docs=len(docs),
                    n_train_chunks=len(authors[author].train),
                    n_train_tokens=authors[author].n_train_tokens,
@@ -129,7 +128,7 @@ def run(cfg: Config, model, tokenizer, corpus: dict | None = None) -> Path:
         contrast_corpus = load_corpus(cfg.contrast)
         contrast_docs = [doc for docs in contrast_corpus.values() for doc in docs]
         contrast_data = build_author_data(tokenizer, contrast_docs, "contrast", cfg.max_len, 0.0,
-                                          cfg.max_train_tokens * max(1, len(authors) - 1), 0, cfg.seed)
+                                          0, cfg.seed)
         neg = get_stats(model, layers, contrast_data, cfg, logger, pad_id,
                         "contrast_" + Path(cfg.contrast).name)
     logger.log("contrast", pos_tokens=pos.n_tokens, neg_tokens=neg.n_tokens, mode=cfg.contrast,

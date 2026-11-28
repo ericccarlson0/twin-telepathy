@@ -1,0 +1,118 @@
+# Project Gutenberg memoirs (the titles from 50_memoirs.csv that are on Gutenberg; all published before 1931)
+# and the cuts that reduce each one to the memoirist's own words.
+#
+# Applied by scripts/fetch_gutenberg.py, in this order, to the text between Gutenberg's START/END markers:
+#   start  regex (multiline): keep text from its (unique) match onward
+#   end    regex (multiline): drop text from its (unique) match onward
+#   drop   list of {re, n}: delete every match of `re` (flags: MULTILINE | DOTALL); `n` is the expected
+#          number of matches, so that an edition change (or a bad pattern) fails loudly instead of silently
+#
+# Policy: cut title pages, dedications, epigraphs, tables of contents, illustration captions, introductions
+# and prefaces by anyone other than the memoirist, editors' notes, appendices, bibliographies, indexes, and
+# all footnotes (most are editors'; the few written by the memoirist are cut too, for consistency).
+# Prefaces written by the memoirist are kept. Letters, dispatches, etc. quoted *within* chapters are kept.
+
+[franklin]
+id = 148  # The Autobiography of Benjamin Franklin (1790)
+start = '^Twyford, at the Bishop'
+end = '''^CHIEF EVENTS IN FRANKLIN'S LIFE\.$'''
+drop = [
+  # letters by Abel James and Benjamin Vaughan, inserted between Parts One and Two
+  { re = '^Letter from Mr\. Abel James,$.*?^"Signed,\s+Benj\. Vaughan\."\n', n = 1 },
+  # notes (editor's, plus Franklin's marginal notes) as their own paragraphs; [13] and [15] also begin
+  # body paragraphs, so only the note paragraphs are named for those two
+  { re = '^\[(?:[1-9]|1[0-246])\] .*?(?=\n\n)', n = 14 },
+  { re = '''^\[13\] My acts in Morris's time.*?(?=\n\n)''', n = 1 },
+  { re = '^\[15\] The many unanimous resolves.*?(?=\n\n)', n = 1 },
+  # the remaining note markers
+  { re = '(?<=\S) \[\d{1,2}\]', n = 14 },
+  { re = '^\[1[35]\] ', n = 2 },
+  { re = ' \[Unfinished\]\.', n = 1 }  # editor's,
+]
+
+[douglass]
+id = 202  # My Bondage and My Freedom (1855)
+# skips the dedication, editor's preface, and James M'Cune Smith's introduction
+start = '^CHAPTER I\. _Childhood_$'
+# skips the appendix of speeches/letters (includes Dr. Campbell's reply) and the footnotes
+end = '^RECEPTION SPEECH 10\.'
+drop = [
+  # footnote markers 6-9 (the notes themselves are after `end`)
+  { re = '(?<=Sandy Jenkins\.) 6$', n = 1 },
+  { re = '(?<=Mr\. Ruggles) 7(?= was)', n = 1 },
+  { re = '(?<=the papers) 8(?= of)', n = 1 },
+  { re = '(?<=at the time\.) 9$', n = 1 },
+]
+
+[jacobs]
+id = 11030  # Incidents in the Life of a Slave Girl (1861)
+start = '^Reader, be assured this narrative'  # her own preface (signed "Linda Brent")
+# skips the appendix (statements by Amy Post and George W. Lowther)
+end = '^ *APPENDIX\.$'
+drop = [
+  # L. Maria Child's introduction, the contents, and the title
+  { re = '^ *Introduction by the Editor$.*?(?=^ *I\. Childhood$)', n = 1 },
+  # the editor's footnote
+  { re = '\[1\]', n = 1 },
+  { re = '^ *\[Footnote 1:.*?—EDITOR\.\]\n', n = 1 },
+]
+
+[grant]
+id = 4367  # Personal Memoirs of U. S. Grant, Complete (1885)
+start = '^PREFACE\.$'  # Grant's own preface
+# skips the appendix (his official 1864-65 report)
+end = '^APPENDIX\.$'
+drop = [
+  { re = '^CONTENTS$.*?^Volume one begins:\n', n = 1 },
+  { re = '^END OF VOLUME I\.$.*?^APPENDIX\n', n = 1 },  # through Volume II's contents
+  { re = '^NOTE\.--From this point on this volume was written.*?1885\.\n', n = 1 },  # the publisher's
+]
+
+[stanton]
+id = 11982  # Eighty Years and More (1898)
+start = '^CHAPTER I\.$'
+# skips the index and the publisher's note
+end = '^INDEX OF NAMES\.$'
+drop = [
+  { re = '\[Illustration(?::[^\]]*)?\] ?', n = 10 },
+  { re = '\[A\]', n = 1 },
+  { re = '^FOOTNOTES:\n\n\[Footnote A:.*?1898\.\]\n', n = 1 },
+]
+
+[washington]
+id = 2376  # Up from Slavery (1901)
+start = '^This volume is the outgrowth'  # his own preface
+drop = [
+  { re = '^Introduction$.*?(?=^Chapter I\.$)', n = 1 },  # Walter H. Page's
+]
+
+[rockefeller]
+id = 17090  # Random Reminiscences of Men and Events (1909)
+start = '^Probably in the life of everyone'  # his own preface
+drop = [
+  { re = '^CONTENTS$.*?(?=^CHAPTER I$)', n = 1 },
+]
+
+[addams]
+id = 1325  # Twenty Years at Hull-House (1910)
+start = '^Every preface is, I imagine'  # her own preface
+drop = [
+  # the online edition's per-chapter source and transcription notes
+  # (the sign-off is sometimes "[Editor:  Mary MarkOckerbloom]"; some headers lack the first line)
+  { re = '^\[Editor: +Mary Mark ?Ockerbloom\]\n\nThis chapter has been put on-line.*?^\[Editor: +Mary Mark ?Ockerbloom\]$\n?', n = 18 },
+  { re = '^(?:\[A Celebration of Women Writers\]\n\n)?"Chapter [IVXL]+:.*?^\[Editor: +Mary Mark ?Ockerbloom\]$\n?', n = 18 },
+  { re = '^\[Editor: Mary Mark Ockerbloom\]\n+TWENTY YEARS AT HULL-HOUSE\n', n = 1 },  # after the preface
+]
+
+[carnegie]
+id = 17976  # Autobiography of Andrew Carnegie (1920)
+# skips the preface by Louise Whitfield Carnegie and the editor's note by John C. Van Dyke
+start = '''^If the story of any man's life, truly told'''
+# skips the editor's bibliography and the index
+end = '^BIBLIOGRAPHY AND INDEX$'
+drop = [
+  { re = '\[Illustration:[^\]]*\] ?', n = 30 },
+  { re = '\[\d{1,2}\]', n = 80 },  # footnote markers (not "[1914]")
+  { re = '^\[Footnote \d+:.*?\]\n(?=\n)', n = 80 },
+  { re = '^\[Here the manuscript ends abruptly\.\]', n = 1 },  # editor's
+]

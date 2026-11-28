@@ -47,7 +47,7 @@ class ActivationStats:
         return cls(**torch.load(path, weights_only=False))
 
 
-def combine_stats(stats: list[ActivationStats], mode: str = "pooled") -> ActivationStats:
+def combine_stats(stats: list[ActivationStats], mode: str = "balanced") -> ActivationStats:
     """Combine statistics across several corpora into one contrast set.
 
     pooled:   token-weighted (basically, one big corpus)

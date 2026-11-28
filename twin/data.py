@@ -76,7 +76,6 @@ def build_author_data(
     author: str,
     max_len: int = 512,
     heldout_frac: float = 0.1,
-    max_train_tokens: int | None = None,
     max_heldout_chunks: int | None = None,
     seed: int = 0,
 ) -> AuthorData:
@@ -93,8 +92,6 @@ def build_author_data(
             continue
         train += ch[:-n_ho]
         heldout += ch[-n_ho:]
-    if max_train_tokens is not None:
-        train = _subsample(train, max(1, max_train_tokens // max_len), seed)
     heldout = _subsample(heldout, max_heldout_chunks, seed + 1)
     return AuthorData(author, train, heldout, [d for d, _ in docs])
 
