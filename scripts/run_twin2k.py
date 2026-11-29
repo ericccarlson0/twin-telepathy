@@ -1,9 +1,9 @@
 #!/usr/bin/env python
-"""Contrastive steering toward one Twin-2K-500 person (see twin.experiment.SurveyConfig)."""
+"""Contrastive steering toward Twin-2K-500 people (see twin.experiment.SurveyConfig)."""
 import argparse
 import dataclasses
 
-from twin.experiment import SurveyConfig, run_survey, select_people
+from twin.experiment import SurveyConfig, run_survey_targets, select_people
 from twin.data import load_corpus
 from twin.models import load_model
 
@@ -11,7 +11,8 @@ from twin.models import load_model
 def main():
     d = SurveyConfig()
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--target", help="pid (a directory under --data-dir)")
+    ap.add_argument("--target", nargs="+", default=[], help="pid(s) (directories under --data-dir)")
+    ap.add_argument("--all", action="store_true", help="every person in the stats set as a target")
     ap.add_argument("--list-panel", action="store_true", help="print the evaluation panel and exit")
     ap.add_argument("--model", default=d.model)
     ap.add_argument("--data-dir", default=d.data_dir)
@@ -32,16 +33,18 @@ def main():
     ap.add_argument("--save-deltas", action="store_true", help="save sparse weight patches")
     ap.add_argument("--seed", type=int, default=d.seed)
     args = vars(ap.parse_args())
+    corpus = load_corpus(args["data_dir"])
+    stats_set, panel = select_people(list(corpus), args["stats_frac"], args["panel_size"], args["seed"])
     if args.pop("list_panel"):
-        _, panel = select_people(list(load_corpus(args["data_dir"])), args["stats_frac"],
-                                 args["panel_size"], args["seed"])
         print("\n".join(panel))
         return
-    assert args["target"], "--target is required"
+    targets = stats_set if args.pop("all") else args.pop("target")
+    assert targets, "--target or --all is required"
     cfg = SurveyConfig(**{k: v for k, v in args.items()
-                          if k in {f.name for f in dataclasses.fields(SurveyConfig)}})
+                          if k in {f.name for f in dataclasses.fields(SurveyConfig)} - {"target"}})
     model, tok = load_model(cfg.model, cfg.device, cfg.dtype, cfg.device_map)
-    print("run dir:", run_survey(cfg, model, tok))
+    for run_dir in run_survey_targets(cfg, model, tok, targets, corpus):
+        print("run dir:", run_dir)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ import itertools
 import json
 import random
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -200,9 +200,10 @@ def sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: Activat
 
     # STEP: Sanity Check (Restore)
     target = cfg.target
-    recheck, _ = evaluate(":recheck", [target])
-    drift = abs(recheck[target].mean - baseline[target].mean)
-    logger.log("revert_check", nll_drift=drift)
+    recheck, _ = evaluate(":recheck")
+    drifts = {name: abs(recheck[name].mean - baseline[name].mean) for name in baseline}
+    drift = max(drifts.values())
+    logger.log("revert_check", nll_drift=drifts[target], max_nll_drift=drift)
     if drift > 1e-4:
         logger.log("WARNING_revert_mismatch", drift=drift)
 
@@ -236,45 +237,68 @@ def select_people(names: list[str], stats_frac: float, panel_size: int,
 
 
 def run_survey(cfg: SurveyConfig, model, tokenizer, corpus: dict | None = None) -> Path:
+    return run_survey_targets(cfg, model, tokenizer, [cfg.target], corpus)[0]
+
+
+def run_survey_targets(cfg: SurveyConfig, model, tokenizer, targets: list[str],
+                       corpus: dict | None = None) -> list[Path]:
+    """Run several targets in one process.
+    Each person's data and activation stats are built (or loaded from the cache) once and kept in
+    memory across targets."""
     assert cfg.contrast == "others", "survey runs contrast against other people"
-    torch.manual_seed(cfg.seed)
     corpus = corpus if corpus is not None else load_corpus(cfg.data_dir)
-    assert cfg.target in corpus, f"target {cfg.target!r} not in {cfg.data_dir}"
-    stats_set, eval_panel = select_people(list(corpus), cfg.stats_frac, cfg.panel_size, cfg.seed)
-    stats_set = sorted(set(stats_set) | {cfg.target})
-    eval_panel = sorted(set(eval_panel) | {cfg.target})
-    others = [name for name in stats_set if name != cfg.target]
-    if cfg.contrast_k is not None:
-        others = sorted(random.Random(cfg.seed + 2).sample(others, cfg.contrast_k))
-    logger = RunLogger(cfg.run_root, _slug(f"twin2k_{cfg.target}"), asdict(cfg))
-    logger.save_json("people.json", {"stats_set": stats_set, "panel": eval_panel, "contrast": others})
+    missing = [target for target in targets if target not in corpus]
+    assert not missing, f"targets not in {cfg.data_dir}: {missing[:5]}"
+    base_stats_set, base_panel = select_people(list(corpus), cfg.stats_frac, cfg.panel_size, cfg.seed)
     pad_id = tokenizer.pad_token_id
     layers = get_linear_layers(model, cfg.include, cfg.exclude)
-    logger.log("layers", n_layers=len(layers),
-               n_params_steerable=sum(module.weight.numel() for module in layers.values()),
-               n_params_total=sum(param.numel() for param in model.parameters()))
+    n_params_steerable = sum(module.weight.numel() for module in layers.values())
+    n_params_total = sum(param.numel() for param in model.parameters())
+    data, items, person_info, stats = {}, {}, {}, {}
+    run_dirs = []
+    for target in targets:
+        tcfg = replace(cfg, target=target)
+        torch.manual_seed(cfg.seed)
+        stats_set = sorted(set(base_stats_set) | {target})
+        eval_panel = sorted(set(base_panel) | {target})
+        others = [name for name in stats_set if name != target]
+        if cfg.contrast_k is not None:
+            others = sorted(random.Random(cfg.seed + 2).sample(others, cfg.contrast_k))
+        logger = RunLogger(cfg.run_root, _slug(f"twin2k_{target}"), asdict(tcfg))
+        logger.save_json("people.json", {"stats_set": stats_set, "panel": eval_panel, "contrast": others})
+        logger.log("layers", n_layers=len(layers), n_params_steerable=n_params_steerable,
+                   n_params_total=n_params_total)
 
-    # STEP: Data
-    data, items = {}, {}
-    for name in sorted({cfg.target, *others, *eval_panel}):
-        (_, text), = corpus[name]
-        data[name], items[name] = build_person_data(tokenizer, text, name, cfg.max_len,
-                                                    cfg.heldout_frac, cfg.seed)
-        logger.log("person_data", quiet=True, person=name, n_train_chunks=len(data[name].train),
-                   n_answer_tokens=sum(map(sum, data[name].train_masks)), n_items=len(items[name]))
-    logger.log("data", n_people=len(data), n_contrast=len(others), n_panel=len(eval_panel),
-               n_items_target=len(items[cfg.target]))
+        # STEP: Data (built once per person)
+        for name in sorted({target, *others, *eval_panel}):
+            if name not in data:
+                (_, text), = corpus[name]
+                data[name], items[name] = build_person_data(tokenizer, text, name, cfg.max_len,
+                                                            cfg.heldout_frac, cfg.seed)
+                person_info[name] = {"n_train_chunks": len(data[name].train),
+                                     "n_answer_tokens": sum(map(sum, data[name].train_masks)),
+                                     "n_items": len(items[name])}
+            logger.log("person_data", quiet=True, person=name, **person_info[name])
+        logger.log("data", n_people=len({target, *others, *eval_panel}), n_contrast=len(others),
+                   n_panel=len(eval_panel), n_items_target=len(items[target]))
 
-    # STEP: Collect Activations (on answer tokens)
-    pos = get_stats(model, layers, data[cfg.target], cfg, logger, pad_id, f"twin2k_{cfg.target}")
-    neg = combine_stats((get_stats(model, layers, data[name], cfg, logger, pad_id, f"twin2k_{name}")
-                         for name in others), cfg.pool)
-    logger.log("contrast", pos_tokens=pos.n_tokens, neg_tokens=neg.n_tokens, mode=cfg.contrast,
-               pool=cfg.pool)
+        # STEP: Collect Activations (on answer tokens; once per person, then held in memory)
+        def person_stats(name):
+            if name not in stats:
+                stats[name] = get_stats(model, layers, data[name], tcfg, logger, pad_id,
+                                        f"twin2k_{name}")
+            return stats[name]
 
-    def evaluate(tag, names=None):
-        sets = {name: items[name] for name in (eval_panel if names is None else names)}
-        return evaluate_items(model, tokenizer, sets, cfg.eval_batch_size, pad_id, tag=tag)
+        n_cached = sum(name in stats for name in [target, *others])
+        pos = person_stats(target)
+        neg = combine_stats((person_stats(name) for name in others), cfg.pool)
+        logger.log("contrast", pos_tokens=pos.n_tokens, neg_tokens=neg.n_tokens, mode=cfg.contrast,
+                   pool=cfg.pool, n_stats_in_memory=n_cached)
 
-    sweep(cfg, logger, model, tokenizer, layers, pos, neg, evaluate)
-    return logger.dir
+        def evaluate(tag, names=None):
+            sets = {name: items[name] for name in (eval_panel if names is None else names)}
+            return evaluate_items(model, tokenizer, sets, cfg.eval_batch_size, pad_id, tag=tag)
+
+        sweep(tcfg, logger, model, tokenizer, layers, pos, neg, evaluate)
+        run_dirs.append(logger.dir)
+    return run_dirs

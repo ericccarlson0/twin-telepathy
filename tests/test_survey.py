@@ -136,3 +136,33 @@ def test_evaluate_items_nll_and_accuracy(llama, tokenizer):
         assert nll[name].nll.tolist() == pytest.approx(expected, abs=1e-4)
     best = max((" A", " B"), key=lambda o: logp(q, o))
     assert acc == {"p": float(best == " A"), "q": float(best == " B")}
+
+
+def _people(n: int) -> dict:
+    """n people with the same questions and different answers."""
+    corpus = {}
+    for i in range(n):
+        text = (SURVEY.replace("Answer: 2 - 30-49", f"Answer: {1 + i % 3} - x")
+                .replace("Answer: Emily", f"Answer: {'Emily Ann Joan Ruth'.split()[i % 4]}")
+                .replace("1. Is talkative\nAnswer: 3 - Agree", f"1. Is talkative\nAnswer: {1 + (i + 1) % 3} - x")
+                .replace("3. Is curious\nAnswer: 1 - Disagree", f"3. Is curious\nAnswer: {1 + (i * 2) % 3} - x"))
+        corpus[f"p{i}"] = [("wave1_3.txt", text)]
+    return corpus
+
+
+def test_run_survey_targets_matches_single_target_runs(llama, tokenizer, tmp_path):
+    import json
+
+    from twin.experiment import SurveyConfig, run_survey, run_survey_targets
+
+    corpus = _people(5)
+    cfg = SurveyConfig(model=str(tmp_path), data_dir="unused", stats_frac=1.0, panel_size=4,
+                       heldout_frac=0.5, max_len=64, batch_size=2, rho=[0.1],
+                       run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
+    many = run_survey_targets(cfg, llama, tokenizer, ["p1", "p3"], corpus)
+    assert len(many) == 2
+    for run_dir, target in zip(many, ["p1", "p3"]):
+        single = run_survey(SurveyConfig(**{**cfg.__dict__, "target": target}), llama, tokenizer, corpus)
+        a, b = (json.loads((d / "results.json").read_text()) for d in (run_dir, single))
+        assert a == b
+        assert json.loads((run_dir / "config.json").read_text())["config"]["target"] == target
