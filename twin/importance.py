@@ -17,7 +17,7 @@ class ActivationStats:
     sum_sq: dict[str, torch.Tensor] = field(default_factory=dict)  # float64, cpu, [in_features]
     count: dict[str, int] = field(default_factory=dict)  # tokens seen by each layer
     max_abs: dict[str, torch.Tensor] = field(default_factory=dict)  # float32, cpu (monitoring)
-    n_tokens: int = 0  # real (non-pad) tokens forwarded
+    n_tokens: int = 0  # tokens counted (non-pad, and within `stat_mask` if provided)
 
     def rms(self, name: str) -> torch.Tensor:
         return (self.sum_sq[name] / max(self.count[name], 1)).sqrt()
@@ -47,23 +47,26 @@ class ActivationStats:
         return cls(**torch.load(path, weights_only=False))
 
 
-def combine_stats(stats: list[ActivationStats], mode: str = "balanced") -> ActivationStats:
+def combine_stats(stats: Iterable[ActivationStats], mode: str = "balanced") -> ActivationStats:
     """Combine statistics across several corpora into one contrast set.
+    Note: one pass; `stats` can be a generator.
 
     pooled:   token-weighted (basically, one big corpus)
     balanced: each corpus contributes equally to mean(x^2)
     """
-    if len(stats) == 1 or mode == "pooled":
-        out = stats[0]
-        for s in stats[1:]:
-            out = out + s
-        return out
-    if mode != "balanced":
+    if mode not in ("balanced", "pooled"):
         raise ValueError(mode)
-    total = sum(stats[1:], stats[0])  # for counts / max_abs / n_tokens
-    for k in total.sum_sq:
-        mean_sq = torch.stack([s.mean_sq(k) for s in stats]).mean(0)
-        total.sum_sq[k] = mean_sq * total.count[k]
+    total, mean_sq, n = None, {}, 0
+    for s in stats:
+        total = s if total is None else total + s  # counts / max_abs / n_tokens (and pooled sum_sq)
+        for k in s.sum_sq:
+            mean_sq[k] = s.mean_sq(k) + mean_sq.get(k, 0)
+        n += 1
+    if total is None:
+        raise ValueError("no stats to combine")
+    if mode == "balanced" and n > 1:
+        for k in total.sum_sq:
+            total.sum_sq[k] = mean_sq[k] / n * total.count[k]
     return total
 
 
@@ -160,8 +163,10 @@ def collect_activation_stats(
             for batch in tqdm(batches, desc=desc, total=total, leave=False):
                 ids = batch["input_ids"].to(device)
                 att_mask = batch["attention_mask"].to(device)
-                col.row_mask = att_mask.reshape(-1).float()
-                col.n_real = int(att_mask.sum())
+                # only `stat_mask` tokens (if provided, as for e.g. survey answers) count toward the stats.
+                stat_mask = batch.get("stat_mask", batch["attention_mask"]).to(device)
+                col.row_mask = stat_mask.reshape(-1).float()
+                col.n_real = int(stat_mask.sum())
                 col.stats.n_tokens += col.n_real
                 fwd(input_ids=ids, attention_mask=att_mask, use_cache=False)
                 col.step()

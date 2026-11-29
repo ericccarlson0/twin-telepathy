@@ -63,7 +63,8 @@ Evaluate. etc.
 * `twin/steering.py` top-rho (topk) masks, amp/sup sets, in-place edit, random-mask control
 * `twin/data.py` token chunks -> train / held-out split
 * `twin/evaluate.py` per-chunk held-out NLL for every author, statistics (paired deltas, selectivity, AUROC, etc.)
-* `twin/experiment.py` end-to-end pipeline over Hyperparameter Grid (rho, alpha, beta)
+* `twin/survey.py` Twin-2K-500 survey text -> answer-masked training chunks + held-out question items
+* `twin/experiment.py` end-to-end pipeline over Hyperparameter Grid (rho, alpha, beta); `run` (authors) and `run_survey` (Twin-2K-500 people) share `sweep`
 * `twin/monitor.py` | run directory: `config.json`, `events.jsonl`, per-layer JSONL, results
 
 ## Artifacts

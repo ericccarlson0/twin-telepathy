@@ -49,6 +49,71 @@ def evaluate_authors(model, heldout: dict[str, list[list[int]]], batch_size: int
             for author, chunk in heldout.items()}
 
 
+@torch.no_grad()
+def answer_logprobs(model, tokenizer, pairs: list[tuple[str, str]], batch_size: int, pad_id: int,
+                    desc: str = "eval") -> dict[tuple[str, str], tuple[float, int]]:
+    """{(prompt, answer): (sum of log p(answer tokens | prompt), n answer tokens)}"""
+    device = next(model.parameters()).device
+    pairs = sorted(set(pairs))
+    bos = [tokenizer.bos_token_id] if tokenizer.bos_token_id is not None else []
+    prompt_ids = [bos + ids for ids in
+                  tokenizer([prompt for prompt, _ in pairs], add_special_tokens=False)["input_ids"]]
+    answer_ids = tokenizer([answer for _, answer in pairs], add_special_tokens=False)["input_ids"]
+    # pairs in order of total length (minimal padding for each batch).
+    pair_order = sorted(range(len(pairs)),
+                        key=lambda pair_idx: len(prompt_ids[pair_idx]) + len(answer_ids[pair_idx]))
+    scores = {}
+    for start in tqdm(range(0, len(pair_order), batch_size), desc=desc, leave=False):
+        batch_pair_idxs = pair_order[start:start + batch_size]
+        sequences = [prompt_ids[pair_idx] + answer_ids[pair_idx] for pair_idx in batch_pair_idxs]
+        batch = next(make_batches(sequences, len(sequences), pad_id))
+        logprobs = model(input_ids=batch["input_ids"].to(device),
+                         attention_mask=batch["attention_mask"].to(device),
+                         use_cache=False).logits.float().log_softmax(-1)  # [batch, seq, vocab]
+        for row, pair_idx in enumerate(batch_pair_idxs):
+            n_prompt, n_answer = len(prompt_ids[pair_idx]), len(answer_ids[pair_idx])
+            # The logits at position t predict token t + 1, so the answer tokens
+            # (positions n_prompt .. n_prompt + n_answer - 1) are predicted one position earlier.
+            predicting_positions = torch.arange(n_prompt - 1, n_prompt + n_answer - 1, device=device)
+            answer_tokens = torch.tensor(answer_ids[pair_idx], device=device)
+            answer_logprob = logprobs[row, predicting_positions, answer_tokens].sum()
+            scores[pairs[pair_idx]] = (float(answer_logprob), n_answer)
+    return scores
+
+
+def evaluate_items(model, tokenizer, items: dict[str, list], batch_size: int, pad_id: int,
+                   tag: str = "") -> tuple[dict[str, "ChunkNLL"], dict[str, float]]:
+    """per-person: answer NLL per item, and accuracy over choice items (argmax of the log-prob of each option).
+    `items` maps person to a list of `survey.Item`.
+    Note that prompts are shared across people; each (prompt, answer) is scored once."""
+    pairs = {(item.prompt, candidate)
+             for person_items in items.values() for item in person_items
+             for candidate in (item.options or (item.answer,))}
+    scores = answer_logprobs(model, tokenizer, list(pairs), batch_size, pad_id, desc=f"eval{tag}")
+    nll, acc = {}, {}
+    for person, person_items in items.items():
+        answer_scores = [scores[(item.prompt, item.answer)] for item in person_items]
+        nll[person] = ChunkNLL(np.array([-logprob for logprob, _ in answer_scores], dtype=np.float64),
+                               np.array([n_tokens for _, n_tokens in answer_scores], dtype=np.int64))
+        correct = []
+        for item in person_items:
+            if item.options:
+                predicted = max(item.options, key=lambda option: scores[(item.prompt, option)][0])
+                correct.append(predicted == item.answer)
+        acc[person] = float(np.mean(correct)) if correct else float("nan")
+    return nll, acc
+
+
+def compare_acc(base: dict[str, float], edited: dict[str, float], target: str) -> dict:
+    """analogue of compare()"""
+    delta = {a: edited[a] - base[a] for a in base}
+    others = [a for a in base if a != target]
+    other = float(np.mean([delta[a] for a in others])) if others else float("nan")
+    return {"target_acc_base": base[target], "target_acc_edit": edited[target],
+            "target_acc_delta": delta[target], "other_acc_delta_mean": other,
+            "acc_selectivity": delta[target] - other}
+
+
 def auroc(pos: np.ndarray, neg: np.ndarray) -> float:
     if len(pos) == 0 or len(neg) == 0:
         return float("nan")

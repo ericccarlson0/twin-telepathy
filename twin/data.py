@@ -20,6 +20,7 @@ class AuthorData:
     train: list[list[int]]
     heldout: list[list[int]]
     docs: list[str]
+    train_masks: list[list[int]] | None = None  # 1 = token counts toward activation stats (None: all)
 
     @property
     def n_train_tokens(self) -> int:
@@ -30,6 +31,8 @@ class AuthorData:
         for c in self.train:
             h.update(len(c).to_bytes(8, "little"))
             h.update(np.asarray(c, dtype=np.int64).tobytes())
+        for m in self.train_masks or []:
+            h.update(np.asarray(m, dtype=np.int8).tobytes())
         return h.hexdigest()[:12]
 
 
@@ -97,9 +100,11 @@ def build_author_data(
 
 
 def make_batches(
-    chunks: list[list[int]], batch_size: int, pad_id: int
+    chunks: list[list[int]], batch_size: int, pad_id: int, answer_masks: list[list[int]] | None = None
 ) -> Iterator[dict[str, torch.Tensor]]:
-    """Return batches with attention masks (order preserved; right-padded)."""
+    """Return batches with attention masks (order preserved; right-padded).
+    With `answer_masks` (one per chunk; 1 = answer token, 0 = question/context), not to be confuset with
+    `stat_mask` (padded with 0)."""
     for i in range(0, len(chunks), batch_size):
         c_batch = chunks[i:i + batch_size]
         T = max(len(c) for c in c_batch)
@@ -108,7 +113,13 @@ def make_batches(
         for j, c in enumerate(c_batch):
             input_ids[j, : len(c)] = torch.tensor(c)
             attention_mask[j, : len(c)] = 1
-        yield {"input_ids": input_ids, "attention_mask": attention_mask}
+        batch = {"input_ids": input_ids, "attention_mask": attention_mask}
+        if answer_masks is not None:
+            stat_mask = torch.zeros((len(c_batch), T), dtype=torch.long)
+            for j, answer_mask in enumerate(answer_masks[i:i + batch_size]):
+                stat_mask[j, : len(answer_mask)] = torch.tensor(answer_mask)
+            batch["stat_mask"] = stat_mask
+        yield batch
 
 
 def n_batches(chunks: list, batch_size: int) -> int:

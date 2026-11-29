@@ -1,0 +1,138 @@
+import pytest
+import torch
+
+from twin.data import make_batches
+from twin.evaluate import evaluate_items
+from twin.importance import collect_activation_stats
+from twin.survey import Item, build_person_data, is_heldout, parse_survey
+
+SURVEY = """Intro to the section.
+[Descriptive Information]
+
+How old are you?
+Question Type: Single Choice
+Options:
+  1 - 18-29
+  2 - 30-49
+  3 - 50-64
+Answer: 2 - 30-49
+
+I see myself as someone who...
+Question Type: Matrix
+Options:
+  1 = Disagree
+  2 = Neutral
+  3 = Agree
+1. Is talkative
+Answer: 3 - Agree
+2. Is reserved
+Answer: [No Answer Provided]
+3. Is curious
+Answer: 1 - Disagree
+
+Question Type: Multiple Choice
+Options:
+  1 - Red
+  2 - Blue
+  3 - Green
+Answer: 1 - Red
+Answer: 3 - Green
+
+What is the third daughter's name?
+Question Type: Text Entry
+Answer: Emily
+
+Write words.
+Question Type: Text Entry (Form)
+word 1: bear
+word 2:
+"""
+
+
+def test_parse_survey_letters_items_and_rendering():
+    blocks, n_bad = parse_survey(SURVEY)
+    assert n_bad == 0 and len(blocks) == 6
+    items = [it for b in blocks for it in b.items]
+    assert [it.answer for it in items] == [" B", " C", " A", " Emily"]
+    choice, talkative, curious, text = items
+    assert choice.options == (" A", " B", " C") and "  B - 30-49" in choice.prompt
+    assert choice.prompt.endswith("Answer:") and "50-64\nAnswer:" in choice.prompt
+    assert talkative.prompt.endswith("1. Is talkative\nAnswer:")
+    assert "Is talkative" not in curious.prompt
+    assert text.options == ()
+    multi = "".join(s for s, is_answer, _ in blocks[3].segments if is_answer)
+    assert multi == " A C" and not blocks[3].items  # multi-select: stats only
+    form = [s for s, is_answer, _ in blocks[5].segments if is_answer]
+    assert form == [" bear"] and not blocks[5].items  # forms: stats only
+
+
+def test_parse_survey_keeps_unparseable_block_as_context():
+    blocks, n_bad = parse_survey("Q?\nQuestion Type: Single Choice\nAnswer: 1 - x")
+    assert n_bad == 1 and not blocks[0].items and not blocks[0].segments[0][1]
+
+
+def answer_text(tokenizer, data):
+    return [tokenizer.decode([t for t, m in zip(c, mk) if m]) for c, mk in zip(data.train, data.train_masks)]
+
+
+def test_build_person_data_masks_exactly_the_answers(tokenizer):
+    data, items = build_person_data(tokenizer, SURVEY, "p", max_len=10_000, heldout_frac=0.0)
+    assert items == [] and len(data.train) == 1
+    assert answer_text(tokenizer, data) == [" B C A A C Emily bear"]
+    assert tokenizer.decode(data.train[0]).startswith("Intro to the section.")
+    assert "[No Answer Provided]" not in tokenizer.decode(data.train[0])
+
+
+def test_build_person_data_chunks_drop_answerless_chunks(tokenizer):
+    data, _ = build_person_data(tokenizer, SURVEY, "p", max_len=16, heldout_frac=0.0)
+    assert all(len(c) <= 16 and any(m) for c, m in zip(data.train, data.train_masks))
+    assert "".join(answer_text(tokenizer, data)) == " B C A A C Emily bear"
+
+
+def test_heldout_items_are_removed_from_training_and_shared_across_people(tokenizer):
+    other = SURVEY.replace("Answer: 2 - 30-49", "Answer: 1 - 18-29").replace("Emily", "Ann")
+    seed = next(s for s in range(1000)
+                if [is_heldout(it, 0.5, s) for b in parse_survey(SURVEY)[0] for it in b.items]
+                == [False, True, False, True])
+    data, items = build_person_data(tokenizer, SURVEY, "p", 10_000, 0.5, seed)
+    data2, items2 = build_person_data(tokenizer, other, "q", 10_000, 0.5, seed)
+    assert [it.answer for it in items] == [" C", " Emily"] and [it.answer for it in items2] == [" C", " Ann"]
+    assert [it.prompt for it in items] == [it.prompt for it in items2]
+    text = tokenizer.decode(data.train[0])
+    assert "Is talkative" not in text and "third daughter" not in text and "Is curious" in text
+    assert answer_text(tokenizer, data) == [" B A A C bear"]
+
+
+def test_fingerprint_depends_on_masks(tokenizer):
+    data, _ = build_person_data(tokenizer, SURVEY, "p", 10_000, 0.0)
+    fp = data.fingerprint()
+    data.train_masks[0][0] ^= 1
+    assert data.fingerprint() != fp
+
+
+def test_stat_mask_restricts_activation_stats(toy):
+    chunks, answer_masks = [[1, 2, 3], [4, 5]], [[0, 1, 0], [1, 1]]
+    stats = collect_activation_stats(toy, {"proj": toy.proj}, make_batches(chunks, 2, 0, answer_masks))
+    x = toy.emb.weight[torch.tensor([2, 4, 5])].double()
+    assert stats.count["proj"] == 3 == stats.n_tokens
+    torch.testing.assert_close(stats.rms("proj"), x.square().mean(0).sqrt(), rtol=1e-5, atol=1e-7)
+
+
+def test_evaluate_items_nll_and_accuracy(llama, tokenizer):
+    q = "Q?\nOptions:\n  A - x\n  B - y\nAnswer:"
+    items = {"p": [Item(q, " A", (" A", " B")), Item("Name?\nAnswer:", " Emily")],
+             "q": [Item(q, " B", (" A", " B")), Item("Name?\nAnswer:", " Ann")]}
+    nll, acc = evaluate_items(llama, tokenizer, items, batch_size=2, pad_id=tokenizer.pad_token_id)
+
+    @torch.no_grad()
+    def logp(prompt, answer):
+        ids = tokenizer(prompt + answer)["input_ids"]
+        n = len(tokenizer(answer, add_special_tokens=False)["input_ids"])
+        lp = llama(torch.tensor([ids])).logits[0].log_softmax(-1)
+        return sum(float(lp[i - 1, ids[i]]) for i in range(len(ids) - n, len(ids)))
+
+    for name in items:
+        expected = [-logp(it.prompt, it.answer) for it in items[name]]
+        assert nll[name].nll.tolist() == pytest.approx(expected, abs=1e-4)
+    best = max((" A", " B"), key=lambda o: logp(q, o))
+    assert acc == {"p": float(best == " A"), "q": float(best == " B")}

@@ -11,6 +11,8 @@ class ByteTokenizer:
     vocab_size = 260
 
     def __call__(self, text, add_special_tokens=True, return_tensors=None):
+        if isinstance(text, list):
+            return {"input_ids": [self(t, add_special_tokens)["input_ids"] for t in text]}
         ids = ([self.bos_token_id] if add_special_tokens else []) + list(text.encode("utf-8"))
         if return_tensors == "pt":
             t = torch.tensor([ids])
