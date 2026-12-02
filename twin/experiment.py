@@ -59,17 +59,20 @@ class Config:
     cache_dir: str = ".cache/stats"
 
 
+STATS_VERSION = 2  # 2: ActivationStats also stores signed sum(x)
+
+
 def _slug(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", text)
 
 
 def stats_cache_key(cfg: Config, layers, data: AuthorData) -> tuple[str, dict]:
-    """hash over model name + revision, dtype, layer names, and training chunks.
+    """hash over stats format version, model name + revision, dtype, layer names, and training chunks.
     Returns (key, readable metadata)."""
-    meta = {"model": cfg.model, "revision": model_revision(cfg.model), "dtype": cfg.dtype,
+    meta = {"stats_version": STATS_VERSION, "model": cfg.model, "revision": model_revision(cfg.model), "dtype": cfg.dtype,
             "layers": list(layers), "data_fingerprint": data.fingerprint()}
     hasher = hashlib.sha1()
-    for part in (meta["model"], str(meta["revision"]), meta["dtype"], "|".join(meta["layers"]),
+    for part in (str(meta["stats_version"]), meta["model"], str(meta["revision"]), meta["dtype"], "|".join(meta["layers"]),
                  meta["data_fingerprint"]):
         hasher.update(part.encode())
         hasher.update(b"\0")
@@ -160,8 +163,7 @@ def sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: Activat
         masks, mask_diags = compute_masks(layers, pos, neg, rho)
         logger.save_jsonl(f"layers/masks_rho{rho:g}.jsonl", mask_diags)
         logger.log("masks", rho=rho, n_amp=sum(diag["n_amp"] for diag in mask_diags),
-                   n_sup=sum(diag["n_sup"] for diag in mask_diags),
-                   mean_jaccard=float(np.mean([diag["jaccard"] for diag in mask_diags])))
+                   n_sup=sum(diag["n_sup"] for diag in mask_diags))
         random_masks = random_masks_like(layers, masks, cfg.seed) if cfg.random_control else None
         for alpha, beta in itertools.product(cfg.alpha, cfg.beta):
             tag = f"rho{rho:g}_a{alpha:g}_b{beta:g}"

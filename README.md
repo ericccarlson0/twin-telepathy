@@ -3,11 +3,14 @@
 Contrastive Weight Steering for Digital Twins: **amplify** weights that are important on an author's writing but not on a contrast corpus; **suppress** those that are important on a contrast corpus but not on an author's writing.
 
 ```
-S_pos = |W| * rms(x | target author)
-S_neg = |W| * rms(x | contrast corpus)
-amp   = top_rho(S_pos) & ~top_rho(S_neg)  ->  W[amp] *= 1 + alpha
-sup   = top_rho(S_neg) & ~top_rho(S_pos)  ->  W[sup] *= 1 - beta
+D     = W * (mean(x | target author) - mean(x | contrast corpus))   # signed, per input feature
+gap_i = sum_j D_ij                                                 # = E_target[y_i] - E_contrast[y_i]
+A     = sign(gap_i) * D_ij
+amp   = top_rho(A)  & (A > 0)  ->  W[amp] *= 1 + alpha
+sup   = top_rho(-A) & (A < 0)  ->  W[sup] *= 1 - beta
 ```
+
+To first order, both edits widen `|E_target[y_i] - E_contrast[y_i]|` for the edited output `y_i`, independent of which way the unit's sign is chosen. An RMS (Wanda-style) score can't tell a feature at +2 on the target from one at -2 on the contrast; this signed score can.
 
 ## Pseudo-Code
 
@@ -59,7 +62,7 @@ Evaluate. etc.
 ## Layout
 
 * `twin/models.py` loads HF model; finds steerable layers
-* `twin/importance.py` forward pre-hooks; computes per-input-feature `sum(x^2)` and `count`; scores
+* `twin/importance.py` forward pre-hooks; computes per-input-feature `sum(x)`, `sum(x^2)` and `count`; scores
 * `twin/steering.py` top-rho (topk) masks, amp/sup sets, in-place edit, random-mask control
 * `twin/data.py` token chunks -> train / held-out split
 * `twin/evaluate.py` per-chunk held-out NLL for every author, statistics (paired deltas, selectivity, AUROC, etc.)

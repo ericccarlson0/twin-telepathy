@@ -9,17 +9,18 @@ from twin.steering import (apply_edit, compute_masks, random_masks_like, top_fra
 
 
 def fake_stats(layers, fn):
-    """ActivationStats whose RMS for layer `name` is fn(name, in_features)."""
-    sq, cnt = {}, {}
+    """ActivationStats with one token per layer: activation (= mean, signed) for layer `name` is fn(name, in_features)."""
+    lin, cnt = {}, {}
     for name, module in layers.items():
         d = module.weight.shape[input_axis(module)]
-        sq[name] = fn(name, d).double().square()
+        lin[name] = fn(name, d).double()
         cnt[name] = 1
-    return ActivationStats(sq, cnt, {k: v.float() for k, v in sq.items()}, 1)
+    sq = {k: v.square() for k, v in lin.items()}
+    return ActivationStats(sq, lin, cnt, {k: v.abs().float() for k, v in lin.items()}, 1)
 
 
 def random_contrast(layers, seed=0):
-    """Generate random (pos, neg) stats, with RMS away from zero."""
+    """Generate random (pos, neg) stats, with means away from zero."""
     gen = torch.Generator().manual_seed(seed)
     pos = fake_stats(layers, lambda n, d: torch.rand(d, generator=gen) + 0.125)
     neg = fake_stats(layers, lambda n, d: torch.rand(d, generator=gen) + 0.125)
@@ -43,7 +44,7 @@ def test_compute_masks_identical_contrast_produces_empty_masks(llama):
     stats = fake_stats(layers, lambda n, d: torch.rand(d) + 0.5)
     masks, diags = compute_masks(layers, stats, stats, rho=0.0625)
     assert all(m.amp.numel() == 0 and m.sup.numel() == 0 for m in masks.values())
-    assert all(d["jaccard"] == 1.0 for d in diags)
+    assert all(d["n_amp"] == d["n_sup"] == 0 for d in diags)
 
 
 def test_compute_masks_disjoint(llama):
@@ -53,30 +54,59 @@ def test_compute_masks_disjoint(llama):
     for mask, d in zip(masks.values(), diags):
         amp, sup = set(mask.amp.tolist()), set(mask.sup.tolist())
         assert not (amp & sup)
-        assert len(amp) == len(sup) == d["k"] - d["overlap"]  # symmetric by construction
+        assert 0 < len(amp) <= d["k"] and 0 < len(sup) <= d["k"]
+
+
+def const_with_feature0(v):
+    def fn(n, d):
+        r = torch.ones(d)
+        r[0] = v
+        return r
+    return fn
 
 
 @pytest.mark.parametrize("fixture", ["llama", "gpt2"])
-def test_compute_masks_amplifies_boosted_feature(fixture, request):
-    """The target corpus activates highly for input feature 0."""
+@pytest.mark.parametrize("pos_val,neg_val", [(1024.0, 1.0), (2.0, -2.0)])
+def test_compute_masks_targets_contrasting_feature(fixture, pos_val, neg_val, request):
+    """Only input feature 0 differs between sets (incl. +2 vs -2: same RMS, opposite sign).
+    Each weight on feature 0 is the whole of its row's gap, so it widens it: all amp, no sup."""
     model = request.getfixturevalue(fixture)
     layers = get_linear_layers(model)
-
-    def boosted(n, d):
-        r = torch.ones(d)
-        r[0] = 1024.0
-        return r
-
-    pos = fake_stats(layers, boosted)
-    neg = fake_stats(layers, lambda n, d: torch.ones(d))
+    pos, neg = fake_stats(layers, const_with_feature0(pos_val)), fake_stats(layers, const_with_feature0(neg_val))
     masks, _ = compute_masks(layers, pos, neg, rho=0.01)
     for name, mask in masks.items():
         w = layers[name].weight
-        ax = input_axis(layers[name])
-        a_feat = torch.unravel_index(mask.amp, w.shape)[ax]
-        assert mask.amp.numel() > 0 and (a_feat == 0).all(), name
-        s_feat = torch.unravel_index(mask.sup, w.shape)[ax]
-        assert (s_feat != 0).all(), name
+        assert mask.amp.numel() > 0 and mask.sup.numel() == 0, name
+        assert (torch.unravel_index(mask.amp, w.shape)[input_axis(layers[name])] == 0).all(), name
+
+
+def test_compute_masks_suppresses_weights_opposing_the_gap():
+    """Row gap = 3*1 + 1*(-1) = 2 > 0: weight 0 widens it (amp), weight 1 opposes it (sup)."""
+    lin = torch.nn.Linear(2, 1, bias=False)
+    with torch.no_grad():
+        lin.weight.copy_(torch.tensor([[3.0, 1.0]]))
+    layers = {"l": lin}
+    pos = fake_stats(layers, lambda n, d: torch.tensor([1.0, -1.0]))
+    neg = fake_stats(layers, lambda n, d: torch.zeros(d))
+    masks, diags = compute_masks(layers, pos, neg, rho=0.5)
+    assert masks["l"].amp.tolist() == [0] and masks["l"].sup.tolist() == [1]
+    assert diags[0]["out_gap_absmean"] == pytest.approx(2.0)
+
+
+def test_compute_masks_invariant_to_output_sign_flip(llama):
+    """Negating a layer's output rows (a function-preserving reparametrization, given its readers are negated too)
+    leaves the masks unchanged."""
+    layers = get_linear_layers(llama)
+    pos, neg = random_contrast(layers, seed=3)
+    name = next(iter(layers))
+    before, _ = compute_masks({name: layers[name]}, pos, neg, rho=0.0625)
+    with torch.no_grad():
+        layers[name].weight[::2].neg_()
+    after, _ = compute_masks({name: layers[name]}, pos, neg, rho=0.0625)
+    with torch.no_grad():
+        layers[name].weight[::2].neg_()
+    assert torch.equal(before[name].amp.sort().values, after[name].amp.sort().values)
+    assert torch.equal(before[name].sup.sort().values, after[name].sup.sort().values)
 
 
 def test_apply_edit_changes_exactly_masked_and_reverts(llama):

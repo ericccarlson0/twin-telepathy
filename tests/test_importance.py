@@ -3,7 +3,7 @@ import torch
 
 from conftest import random_chunks, snapshot_weights, weights_equal
 from twin.data import make_batches
-from twin.importance import ActivationStats, collect_activation_stats, combine_stats, importance_scores
+from twin.importance import ActivationStats, collect_activation_stats, combine_stats, directional_scores, importance_scores
 from twin.models import get_linear_layers
 
 
@@ -15,9 +15,10 @@ def no_hooks(model):
     return all(len(module._forward_pre_hooks) == 0 for module in model.modules())
 
 
-def single_layer_stats(sum_sq, count, max_abs):
+def single_layer_stats(sum_sq, count, max_abs, sum_=0.0):
     """ActivationStats for a single one-feature layer named "layer"."""
-    return ActivationStats({"layer": torch.tensor([sum_sq], dtype=torch.float64)}, {"layer": count},
+    return ActivationStats({"layer": torch.tensor([sum_sq], dtype=torch.float64)},
+                           {"layer": torch.tensor([sum_], dtype=torch.float64)}, {"layer": count},
                            {"layer": torch.tensor([max_abs])}, count)
 
 
@@ -29,6 +30,7 @@ def test_collect_activation_stats_matches_manual_and_ignores_padding(toy):
     x = toy.emb.weight[real].double()
     assert stats.count["proj"] == len(real) == stats.n_tokens
     torch.testing.assert_close(stats.rms("proj"), x.square().mean(0).sqrt(), rtol=1e-5, atol=1e-7)
+    torch.testing.assert_close(stats.mean("proj"), x.mean(0), rtol=1e-5, atol=1e-7)
     torch.testing.assert_close(stats.max_abs["proj"], x.abs().amax(0).float())
 
 
@@ -42,6 +44,7 @@ def test_collect_activation_stats_batching_and_padding_invariance(fixture, reque
     for k in layers:
         assert a.count[k] == b.count[k]
         torch.testing.assert_close(a.rms(k), b.rms(k), rtol=1e-4, atol=1e-6)
+        torch.testing.assert_close(a.mean(k), b.mean(k), rtol=1e-4, atol=1e-6)
 
 
 def test_collect_activation_stats_removes_hooks_and_leaves_model_untouched(llama):
@@ -72,18 +75,20 @@ def test_activation_stats_add_and_save_load_roundtrip(llama, tmp_path):
     for k in layers:
         assert stats_sum.count[k] == stats_ab.count[k]
         torch.testing.assert_close(stats_sum.sum_sq[k], stats_ab.sum_sq[k], rtol=1e-5, atol=1e-6)
+        torch.testing.assert_close(stats_sum.sum[k], stats_ab.sum[k], rtol=1e-5, atol=1e-5)
     stats_sum.save(tmp_path / "stats_sum.pt")
     stats_load = ActivationStats.load(tmp_path / "stats_sum.pt")
     assert all(torch.equal(stats_sum.sum_sq[k], stats_load.sum_sq[k]) for k in layers)
 
 
 def test_combine_stats_balanced_weights_corpora_equally():
-    a = single_layer_stats(sum_sq=1.0, count=1, max_abs=1.0)
-    b = single_layer_stats(sum_sq=3.0, count=128, max_abs=4.0)
-    pooled = combine_stats([a, b], "pooled").mean_sq("layer").item()
-    balanced = combine_stats([a, b], "balanced").mean_sq("layer").item()
-    assert pooled == pytest.approx((1 + 3) / 129)
-    assert balanced == pytest.approx((1 / 1 + 3 / 128) / 2)
+    a = single_layer_stats(sum_sq=1.0, count=1, max_abs=1.0, sum_=1.0)
+    b = single_layer_stats(sum_sq=3.0, count=128, max_abs=4.0, sum_=-8.0)
+    pooled, balanced = combine_stats([a, b], "pooled"), combine_stats([a, b], "balanced")
+    assert pooled.mean_sq("layer").item() == pytest.approx((1 + 3) / 129)
+    assert balanced.mean_sq("layer").item() == pytest.approx((1 / 1 + 3 / 128) / 2)
+    assert pooled.mean("layer").item() == pytest.approx((1 - 8) / 129)
+    assert balanced.mean("layer").item() == pytest.approx((1 / 1 - 8 / 128) / 2)
 
 
 def test_importance_scores_axis_linear_vs_conv1d(llama, gpt2):
@@ -95,3 +100,12 @@ def test_importance_scores_axis_linear_vs_conv1d(llama, gpt2):
     conv = gpt2.transformer.h[0].mlp.c_proj
     r = torch.arange(conv.weight.shape[0], dtype=torch.float64)
     torch.testing.assert_close(importance_scores(conv, r), conv.weight.abs() * r.float()[:, None])
+
+
+def test_directional_scores_axis_and_sign(llama, gpt2):
+    linear = llama.model.layers[0].mlp.down_proj
+    d = torch.linspace(-1, 1, linear.in_features, dtype=torch.float64)
+    torch.testing.assert_close(directional_scores(linear, d), linear.weight * d.float()[None, :])
+    conv = gpt2.transformer.h[0].mlp.c_proj
+    d = torch.linspace(-1, 1, conv.weight.shape[0], dtype=torch.float64)
+    torch.testing.assert_close(directional_scores(conv, d), conv.weight * d.float()[:, None])

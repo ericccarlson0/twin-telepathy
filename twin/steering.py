@@ -7,7 +7,8 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from .importance import ActivationStats, importance_scores
+from .importance import ActivationStats, directional_scores
+from .models import input_axis
 
 
 def top_fraction_indices(scores: torch.Tensor, rho: float) -> torch.Tensor:
@@ -51,32 +52,39 @@ def compute_masks(
     neg: ActivationStats,
     rho: float,
 ) -> tuple[dict[str, LayerMasks], list[dict]]:
-    """amp = top_rho(S_pos) & ~top_rho(S_neg);  sup = top_rho(S_neg) & ~top_rho(S_pos).
+    """Signed, sign-aware directional contrast.
 
-    Rank per layer (each layer contributes exactly rho of its weights to each tail).
+    D_ij = W_ij (mu_pos - mu_neg)_j;  gap_i = sum_j D_ij = E_pos[y_i] - E_neg[y_i];  A = sign(gap_i) * D_ij.
+    amp = top_rho(A) & (A > 0);  sup = top_rho(-A) & (A < 0).
+    To first order, both edits widen |E_pos[y_i] - E_neg[y_i]| for the edited output y_i; unlike ranking D
+    itself, this is invariant to flipping the sign of an output unit (negating its row and its readers).
+
+    Rank per layer (each layer contributes at most rho of its weights to each tail).
     Done in float32 on each weight's own device; indices stay on that device.
     Returns masks plus one diagnostics dict per layer.
     """
     masks: dict[str, LayerMasks] = {}
     diags: list[dict] = []
     for i, (name, mod) in enumerate(layers.items()):
-        rp, rn = pos.rms(name), neg.rms(name)
-        s_pos = importance_scores(mod, rp)
-        s_neg = importance_scores(mod, rn)
-        p = top_fraction_mask(s_pos, rho).reshape(-1)
-        n = top_fraction_mask(s_neg, rho).reshape(-1)
-        amp = p & ~n
-        sup = n & ~p
+        diff = pos.mean(name) - neg.mean(name)
+        d = directional_scores(mod, diff)
+        ax = input_axis(mod)
+        gap = d.sum(ax, keepdim=True)  # per output unit, broadcastable against d
+        a = d * torch.sign(gap)
+        amp = top_fraction_mask(a, rho).reshape(-1) & (a.reshape(-1) > 0)
+        sup = top_fraction_mask(-a, rho).reshape(-1) & (a.reshape(-1) < 0)
         masks[name] = LayerMasks(amp=amp.nonzero().squeeze(1), sup=sup.nonzero().squeeze(1))
         # One device->host transfer for all counts.
-        k, inter, union, n_amp, n_sup = torch.stack(
-            [p.sum(), (p & n).sum(), (p | n).sum(), amp.sum(), sup.sum()]).tolist()
+        n_amp, n_sup = torch.stack([amp.sum(), sup.sum()]).tolist()
+        rp, rn = pos.rms(name), neg.rms(name)
         diags.append({
             "layer": name, "idx": i, "kind": name.rsplit(".", 1)[-1],
-            "numel": p.numel(), "k": k,
-            "overlap": inter, "jaccard": inter / union if union else float("nan"),
+            "numel": amp.numel(), "k": int(round(rho * amp.numel())),
             "n_amp": n_amp, "n_sup": n_sup,
-            "frac_amp": n_amp / p.numel(), "frac_sup": n_sup / p.numel(),
+            "frac_amp": n_amp / amp.numel(), "frac_sup": n_sup / amp.numel(),
+            "mean_diff_absmean": diff.abs().mean().item(),
+            "out_gap_absmean": gap.abs().mean().item(),
+            "mean_diff_rel": (diff.abs().mean() / (0.5 * (rp + rn)).mean().clamp_min(1e-12)).item(),
             **_log_ratio_stats(rp.float(), rn.float()),
         })
     return masks, diags

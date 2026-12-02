@@ -15,6 +15,7 @@ from .models import input_axis
 @dataclass
 class ActivationStats:
     sum_sq: dict[str, torch.Tensor] = field(default_factory=dict)  # float64, cpu, [in_features]
+    sum: dict[str, torch.Tensor] = field(default_factory=dict)  # float64, cpu, [in_features] (signed)
     count: dict[str, int] = field(default_factory=dict)  # tokens seen by each layer
     max_abs: dict[str, torch.Tensor] = field(default_factory=dict)  # float32, cpu (monitoring)
     n_tokens: int = 0  # tokens counted (non-pad, and within `stat_mask` if provided)
@@ -25,6 +26,9 @@ class ActivationStats:
     def mean_sq(self, name: str) -> torch.Tensor:
         return self.sum_sq[name] / max(self.count[name], 1)
 
+    def mean(self, name: str) -> torch.Tensor:
+        return self.sum[name] / max(self.count[name], 1)
+
     @property
     def layer_names(self) -> list[str]:
         return list(self.sum_sq)
@@ -33,6 +37,7 @@ class ActivationStats:
         assert self.sum_sq.keys() == other.sum_sq.keys(), "layer sets differ"
         return ActivationStats(
             sum_sq={k: self.sum_sq[k] + other.sum_sq[k] for k in self.sum_sq},
+            sum={k: self.sum[k] + other.sum[k] for k in self.sum},
             count={k: self.count[k] + other.count[k] for k in self.count},
             max_abs={k: torch.maximum(self.max_abs[k], other.max_abs[k]) for k in self.max_abs},
             n_tokens=self.n_tokens + other.n_tokens,
@@ -52,26 +57,28 @@ def combine_stats(stats: Iterable[ActivationStats], mode: str = "balanced") -> A
     Note: one pass; `stats` can be a generator.
 
     pooled:   token-weighted (basically, one big corpus)
-    balanced: each corpus contributes equally to mean(x^2)
+    balanced: each corpus contributes equally to mean(x^2) and mean(x)
     """
     if mode not in ("balanced", "pooled"):
         raise ValueError(mode)
-    total, mean_sq, n = None, {}, 0
+    total, mean_sq, mean, n = None, {}, {}, 0
     for s in stats:
-        total = s if total is None else total + s  # counts / max_abs / n_tokens (and pooled sum_sq)
+        total = s if total is None else total + s  # counts / max_abs / n_tokens (and pooled sums)
         for k in s.sum_sq:
             mean_sq[k] = s.mean_sq(k) + mean_sq.get(k, 0)
+            mean[k] = s.mean(k) + mean.get(k, 0)
         n += 1
     if total is None:
         raise ValueError("no stats to combine")
     if mode == "balanced" and n > 1:
         for k in total.sum_sq:
             total.sum_sq[k] = mean_sq[k] / n * total.count[k]
+            total.sum[k] = mean[k] / n * total.count[k]
     return total
 
 
 class _Collector:
-    """Forward pre-hooks to accumulate sum(x^2) over tokens."""
+    """Forward pre-hooks to accumulate sum(x) and sum(x^2) over tokens."""
 
     FLUSH_EVERY = 64  # move float32 device accumulators into float64 cpu totals
 
@@ -80,6 +87,7 @@ class _Collector:
         self.row_mask: torch.Tensor | None = None  # float [B*T], 1 = real token
         self.n_real = 0
         self.dev_sum: dict[str, torch.Tensor] = {}
+        self.dev_lin: dict[str, torch.Tensor] = {}  # signed sum(x)
         self.dev_max: dict[str, torch.Tensor] = {}
         self.stats = ActivationStats()
         self.handles: list = []
@@ -104,6 +112,7 @@ class _Collector:
             mask = self.row_mask
             if mask is not None and mask.shape[0] == x.shape[0]:
                 sq = mask @ x.square()
+                lin = mask @ x
                 cnt = self.n_real
                 amax = (x.abs() * mask[:, None]).amax(0)
             else:
@@ -112,13 +121,16 @@ class _Collector:
                     self._warned.add(name)
                     warnings.warn(f"{name}: input rows != batch tokens; pad tokens not masked")
                 sq = x.square().sum(0)
+                lin = x.sum(0)
                 cnt = x.shape[0]
                 amax = x.abs().amax(0)
             if name in self.dev_sum:
                 self.dev_sum[name] += sq
+                self.dev_lin[name] += lin
                 torch.maximum(self.dev_max[name], amax, out=self.dev_max[name])
             else:
                 self.dev_sum[name] = sq
+                self.dev_lin[name] = lin
                 self.dev_max[name] = amax
             self.stats.count[name] = self.stats.count.get(name, 0) + cnt
 
@@ -131,10 +143,13 @@ class _Collector:
                 self.stats.sum_sq[name] += s64
             else:
                 self.stats.sum_sq[name] = s64
+            l64 = self.dev_lin[name].detach().cpu().double()
+            self.stats.sum[name] = self.stats.sum[name] + l64 if name in self.stats.sum else l64
             dev_max = self.dev_max[name].detach().cpu()
             prev = self.stats.max_abs.get(name)
             self.stats.max_abs[name] = dev_max if prev is None else torch.maximum(prev, dev_max)
         self.dev_sum.clear()
+        self.dev_lin.clear()
         self.dev_max.clear()
 
     def step(self):
@@ -183,3 +198,14 @@ def importance_scores(module: nn.Module, rms: torch.Tensor) -> torch.Tensor:
     w = module.weight.detach().float().abs()
     r = rms.float().to(w.device)
     return w * (r[None, :] if input_axis(module) == 1 else r[:, None])
+
+
+def directional_scores(module: nn.Module, mean_diff: torch.Tensor) -> torch.Tensor:
+    """D = W * (mu_pos - mu_neg) broadcast over the input-feature axis (signed; float32, on the weight's device).
+
+    D_{ij} = E_pos[W_{ij} a_j] - E_neg[W_{ij} a_j]: how much more weight (i, j) contributes to output i on the
+    positive set than on the negative set. Unlike |W| * rms, it separates features whose activations have opposite
+    signs on the two sets (e.g. +2 vs -2)."""
+    w = module.weight.detach().float()
+    d = mean_diff.float().to(w.device)
+    return w * (d[None, :] if input_axis(module) == 1 else d[:, None])
