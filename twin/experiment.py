@@ -23,7 +23,7 @@ import torch
 
 from .data import AuthorData, build_author_data, load_corpus, make_batches, n_batches
 from .evaluate import compare, compare_acc, evaluate_authors, evaluate_items, generate
-from .importance import ActivationStats, collect_activation_stats, combine_stats
+from .importance import ActivationStats, StatsPool, collect_activation_stats, combine_stats
 from .models import DEFAULT_EXCLUDE, get_linear_layers, model_revision
 from .monitor import RunLogger
 from .steering import apply_edit, compute_masks, random_masks_like
@@ -238,6 +238,14 @@ def select_people(names: list[str], stats_frac: float, panel_size: int,
     return stats_set, eval_panel
 
 
+def _stats_rel_diff(a: ActivationStats, b: ActivationStats) -> dict:
+    """Largest relative differences between two stats' means / mean squares (over layers), and exact count match."""
+    def rel(x, y):
+        return max(((x(k) - y(k)).abs().max() / y(k).abs().max().clamp_min(1e-300)).item() for k in a.sum_sq)
+    return {"max_rel_diff_mean": rel(a.mean, b.mean), "max_rel_diff_mean_sq": rel(a.mean_sq, b.mean_sq),
+            "counts_equal": a.count == b.count and a.n_tokens == b.n_tokens}
+
+
 def run_survey(cfg: SurveyConfig, model, tokenizer, corpus: dict | None = None) -> Path:
     return run_survey_targets(cfg, model, tokenizer, [cfg.target], corpus)[0]
 
@@ -257,6 +265,7 @@ def run_survey_targets(cfg: SurveyConfig, model, tokenizer, targets: list[str],
     n_params_steerable = sum(module.weight.numel() for module in layers.values())
     n_params_total = sum(param.numel() for param in model.parameters())
     data, items, person_info, stats = {}, {}, {}, {}
+    pool: StatsPool | None = None
     run_dirs = []
     for target in targets:
         tcfg = replace(cfg, target=target)
@@ -293,7 +302,16 @@ def run_survey_targets(cfg: SurveyConfig, model, tokenizer, targets: list[str],
 
         n_cached = sum(name in stats for name in [target, *others])
         pos = person_stats(target)
-        neg = combine_stats((person_stats(name) for name in others), cfg.pool)
+        if cfg.contrast_k is None:
+            first = pool is None
+            if first:
+                pool = StatsPool((person_stats(name) for name in base_stats_set), cfg.pool)
+            neg = pool.without(pos if target in base_stats_set else None)
+            if first:  # Sanity Check (once): leave-one-out vs. direct combination.
+                logger.log("contrast_check", **_stats_rel_diff(
+                    neg, combine_stats((person_stats(name) for name in others), cfg.pool)))
+        else:
+            neg = combine_stats((person_stats(name) for name in others), cfg.pool)
         logger.log("contrast", pos_tokens=pos.n_tokens, neg_tokens=neg.n_tokens, mode=cfg.contrast,
                    pool=cfg.pool, n_stats_in_memory=n_cached)
 

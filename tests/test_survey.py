@@ -166,3 +166,30 @@ def test_run_survey_targets_matches_single_target_runs(llama, tokenizer, tmp_pat
         a, b = (json.loads((d / "results.json").read_text()) for d in (run_dir, single))
         assert a == b
         assert json.loads((run_dir / "config.json").read_text())["config"]["target"] == target
+
+
+@pytest.mark.parametrize("stats_frac,targets", [(1.0, ["p1", "p3"]), (0.6, None)])
+def test_run_survey_targets_leave_one_out_contrast(llama, tokenizer, tmp_path, stats_frac, targets):
+    """The pooled leave-one-out contrast (logged once as contrast_check) matches combining the others directly,
+    also for a target outside the stats set (nothing left out)."""
+    import json
+
+    from twin.experiment import SurveyConfig, run_survey_targets, select_people
+
+    corpus = _people(5)
+    cfg = SurveyConfig(model=str(tmp_path), data_dir="unused", stats_frac=stats_frac, panel_size=2,
+                       heldout_frac=0.5, max_len=64, batch_size=2, rho=[0.1],
+                       run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
+    stats_set, _ = select_people(list(corpus), cfg.stats_frac, cfg.panel_size, cfg.seed)
+    if targets is None:  # one inside, one outside the stats set
+        targets = [stats_set[0], next(p for p in sorted(corpus) if p not in stats_set)]
+    run_dirs = run_survey_targets(cfg, llama, tokenizer, targets, corpus)
+    events = [[json.loads(line) for line in (d / "events.jsonl").read_text().splitlines()] for d in run_dirs]
+    checks = [e for e in events[0] if e["event"] == "contrast_check"]
+    assert len(checks) == 1 and checks[0]["counts_equal"]
+    assert checks[0]["max_rel_diff_mean"] < 1e-10 and checks[0]["max_rel_diff_mean_sq"] < 1e-10
+    assert not any(e["event"] == "contrast_check" for e in events[1])
+    for evs, d in zip(events, run_dirs):
+        contrast = next(e for e in evs if e["event"] == "contrast")
+        others = json.loads((d / "people.json").read_text())["contrast"]
+        assert contrast["neg_tokens"] > 0 and len(others) == len(set(stats_set) - {d.name.split("_")[-1]})

@@ -77,6 +77,56 @@ def combine_stats(stats: Iterable[ActivationStats], mode: str = "balanced") -> A
     return total
 
 
+class StatsPool:
+    """Note: totals over a fixed set of corpora, so that combine_stats over all of them but one (leave-one-out)
+    costs O(layers) instead of O(corpora).
+
+    max_abs is the whole pool's (an upper bound for any subset; monitoring only)."""
+
+    def __init__(self, stats: Iterable[ActivationStats], mode: str = "balanced"):
+        if mode not in ("balanced", "pooled"):
+            raise ValueError(mode)
+        self.mode, self.n, self.total = mode, 0, None
+        self.mean_sq_sum: dict[str, torch.Tensor] = {}
+        self.mean_sum: dict[str, torch.Tensor] = {}
+        self._members: set[int] = set()
+        for s in stats:
+            self.total = s if self.total is None else self.total + s  # never mutated in place
+            for k in s.sum_sq:
+                self.mean_sq_sum[k] = s.mean_sq(k) + self.mean_sq_sum.get(k, 0)
+                self.mean_sum[k] = s.mean(k) + self.mean_sum.get(k, 0)
+            self._members.add(id(s))
+            self.n += 1
+        if self.total is None:
+            raise ValueError("no stats to pool")
+
+    def without(self, s: ActivationStats | None = None) -> ActivationStats:
+        """combine_stats(<all pooled stats except `s`>, mode); s=None leaves none out."""
+        t = self.total
+        if s is None:
+            n, count, n_tokens = self.n, dict(t.count), t.n_tokens
+        else:
+            if id(s) not in self._members:
+                raise ValueError("stats to leave out are not in the pool")
+            n = self.n - 1
+            count = {k: t.count[k] - s.count[k] for k in t.count}
+            n_tokens = t.n_tokens - s.n_tokens
+        if n < 1:
+            raise ValueError("no stats left after leaving one out")
+        sum_sq, sum_ = {}, {}
+        for k in t.sum_sq:
+            if self.mode == "balanced" and n > 1:
+                mean_sq, mean = self.mean_sq_sum[k], self.mean_sum[k]
+                if s is not None:
+                    mean_sq, mean = mean_sq - s.mean_sq(k), mean - s.mean(k)
+                sum_sq[k], sum_[k] = mean_sq / n * count[k], mean / n * count[k]
+            elif s is not None:
+                sum_sq[k], sum_[k] = t.sum_sq[k] - s.sum_sq[k], t.sum[k] - s.sum[k]
+            else:
+                sum_sq[k], sum_[k] = t.sum_sq[k].clone(), t.sum[k].clone()
+        return ActivationStats(sum_sq=sum_sq, sum=sum_, count=count, max_abs=dict(t.max_abs), n_tokens=n_tokens)
+
+
 class _Collector:
     """Forward pre-hooks to accumulate sum(x) and sum(x^2) over tokens."""
 

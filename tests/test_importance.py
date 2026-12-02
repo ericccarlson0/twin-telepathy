@@ -3,7 +3,7 @@ import torch
 
 from conftest import random_chunks, snapshot_weights, weights_equal
 from twin.data import make_batches
-from twin.importance import ActivationStats, collect_activation_stats, combine_stats, directional_scores, importance_scores
+from twin.importance import ActivationStats, StatsPool, collect_activation_stats, combine_stats, directional_scores, importance_scores
 from twin.models import get_linear_layers
 
 
@@ -89,6 +89,43 @@ def test_combine_stats_balanced_weights_corpora_equally():
     assert balanced.mean_sq("layer").item() == pytest.approx((1 / 1 + 3 / 128) / 2)
     assert pooled.mean("layer").item() == pytest.approx((1 - 8) / 129)
     assert balanced.mean("layer").item() == pytest.approx((1 / 1 - 8 / 128) / 2)
+
+
+def random_stats(gen, n_layers=3, d=8, max_count=200):
+    layers = [f"l{i}" for i in range(n_layers)]
+    count = {k: int(torch.randint(1, max_count, (), generator=gen)) for k in layers}
+    lin = {k: torch.randn(d, generator=gen, dtype=torch.float64) * count[k] for k in layers}
+    sq = {k: torch.rand(d, generator=gen, dtype=torch.float64) * count[k] for k in layers}
+    mx = {k: torch.rand(d, generator=gen) for k in layers}
+    return ActivationStats(sq, lin, count, mx, max(count.values()))
+
+
+@pytest.mark.parametrize("mode", ["balanced", "pooled"])
+@pytest.mark.parametrize("n", [2, 3, 7])
+def test_stats_pool_leave_one_out_matches_combine_stats(mode, n):
+    gen = torch.Generator().manual_seed(n)
+    stats = [random_stats(gen) for _ in range(n)]
+    pool = StatsPool(stats, mode)
+    for i, s in enumerate(stats):
+        loo, direct = pool.without(s), combine_stats([t for j, t in enumerate(stats) if j != i], mode)
+        assert loo.count == direct.count and loo.n_tokens == direct.n_tokens
+        for k in s.sum_sq:
+            torch.testing.assert_close(loo.mean(k), direct.mean(k), rtol=1e-10, atol=1e-12)
+            torch.testing.assert_close(loo.mean_sq(k), direct.mean_sq(k), rtol=1e-10, atol=1e-12)
+    everyone = pool.without(None)
+    direct = combine_stats(stats, mode)
+    for k in stats[0].sum_sq:
+        torch.testing.assert_close(everyone.mean(k), direct.mean(k), rtol=1e-10, atol=1e-12)
+    torch.testing.assert_close(pool.without(None).sum["l0"], everyone.sum["l0"], rtol=0, atol=0)
+
+
+def test_stats_pool_rejects_non_members_and_empty_result():
+    gen = torch.Generator().manual_seed(0)
+    a, b = random_stats(gen), random_stats(gen)
+    with pytest.raises(ValueError):
+        StatsPool([a]).without(b)
+    with pytest.raises(ValueError):
+        StatsPool([a]).without(a)
 
 
 def test_importance_scores_axis_linear_vs_conv1d(llama, gpt2):
