@@ -51,6 +51,7 @@ class Config:
     include: list[str] | None = None
     exclude: list[str] = field(default_factory=lambda: list(DEFAULT_EXCLUDE))
     random_control: bool = True
+    standardize: bool = True  # divide mu_pos - mu_neg by its standard error before scoring weights
     gen_prompts: list[str] = field(default_factory=list)
     gen_max_new_tokens: int = 80
     save_deltas: bool = False
@@ -160,7 +161,7 @@ def sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: Activat
 
     results = []
     for rho in cfg.rho:
-        masks, mask_diags = compute_masks(layers, pos, neg, rho, ref)
+        masks, mask_diags = compute_masks(layers, pos, neg, rho, ref, cfg.standardize)
         logger.save_jsonl(f"layers/masks_rho{rho:g}.jsonl", mask_diags)
         logger.log("masks", rho=rho, n_amp=sum(diag["n_amp"] for diag in mask_diags),
                    n_sup=sum(diag["n_sup"] for diag in mask_diags))

@@ -93,6 +93,24 @@ def test_compute_masks_suppresses_weights_opposing_the_gap():
     assert diags[0]["out_gap_absmean"] == pytest.approx(2.0)
 
 
+def test_compute_masks_standardize_downweights_noisy_features():
+    """Feature 0 has the larger mean difference (2 vs 1) but 100x the variance on the positive set, so it wins
+    unstandardized and loses standardized."""
+    lin = torch.nn.Linear(2, 1, bias=False)
+    with torch.no_grad():
+        lin.weight.copy_(torch.tensor([[1.0, 1.0]]))
+    layers, n = {"l": lin}, 100
+    mean, var = torch.tensor([2.0, 1.0], dtype=torch.float64), torch.tensor([100.0, 1.0], dtype=torch.float64)
+    pos = ActivationStats({"l": (var + mean.square()) * n}, {"l": mean * n}, {"l": n}, {"l": torch.ones(2)}, n)
+    neg = ActivationStats({"l": torch.ones(2, dtype=torch.float64) * n}, {"l": torch.zeros(2, dtype=torch.float64)},
+                          {"l": n}, {"l": torch.ones(2)}, n)
+    plain, _ = compute_masks(layers, pos, neg, rho=0.5)
+    std, diags = compute_masks(layers, pos, neg, rho=0.5, standardize=True)
+    assert plain["l"].amp.tolist() == [0] and std["l"].amp.tolist() == [1]
+    se = torch.sqrt(var / n + 1.0 / n)
+    assert diags[0]["mean_diff_z_absmean"] == pytest.approx((mean / se).abs().mean().item())
+
+
 def test_compute_masks_ref_ranks_by_effect_on_reference_inputs():
     """Gap = 3*1 + 1*(-1) = 2 > 0. The contrast picks weight 0 (amp) and 1 (sup); on reference inputs (0, 5) only
     weight 1 moves y, and along the gap when amplified."""

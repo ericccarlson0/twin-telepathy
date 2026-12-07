@@ -46,12 +46,20 @@ def _log_ratio_stats(rp: torch.Tensor, rn: torch.Tensor) -> dict:
     }
 
 
+def _mean_diff_se(pos: ActivationStats, neg: ActivationStats, name: str) -> torch.Tensor:
+    """Standard error of mu_pos - mu_neg per input feature (float64, cpu)."""
+    def var_over_n(s: ActivationStats) -> torch.Tensor:
+        return (s.mean_sq(name) - s.mean(name).square()).clamp_min(0) / max(s.count[name], 1)
+    return (var_over_n(pos) + var_over_n(neg)).sqrt().clamp_min(1e-12)
+
+
 def compute_masks(
     layers: dict[str, nn.Module],
     pos: ActivationStats,
     neg: ActivationStats,
     rho: float,
     ref: ActivationStats | None = None,
+    standardize: bool = False,
 ) -> tuple[dict[str, LayerMasks], list[dict]]:
     """Signed, sign-aware directional contrast.
 
@@ -64,6 +72,9 @@ def compute_masks(
     A = sign(gap_i) * W_ij * mu_ref_j, so that scaling W_ij moves y_i, on the reference inputs, along the gap
     (to first order: amp by +alpha * A, sup by +beta * |A|). The contrast only sets the direction, sign(gap_i).
 
+    With `standardize`, mu_pos - mu_neg is divided by its standard error, sqrt(var_pos/n_pos + var_neg/n_neg)
+    (per input feature; tokens treated as independent), so that noisy features count for less.
+
     Rank per layer (each layer contributes at most rho of its weights to each tail).
     Done in float32 on each weight's own device; indices stay on that device.
     Returns masks plus one diagnostics dict per layer.
@@ -72,7 +83,8 @@ def compute_masks(
     diags: list[dict] = []
     for i, (name, mod) in enumerate(layers.items()):
         diff = pos.mean(name) - neg.mean(name)
-        d = directional_scores(mod, diff)
+        z = diff / _mean_diff_se(pos, neg, name) if standardize else diff
+        d = directional_scores(mod, z)
         ax = input_axis(mod)
         gap = d.sum(ax, keepdim=True)  # per output unit, broadcastable against d
         a = (d if ref is None else directional_scores(mod, ref.mean(name))) * torch.sign(gap)
@@ -92,6 +104,7 @@ def compute_masks(
             "mean_diff_rel": (diff.abs().mean() / (0.5 * (rp + rn)).mean().clamp_min(1e-12)).item(),
             **_log_ratio_stats(rp.float(), rn.float()),
             **({"ref_mean_absmean": ref.mean(name).abs().mean().item()} if ref is not None else {}),
+            **({"mean_diff_z_absmean": z.abs().mean().item()} if standardize else {}),
         })
     return masks, diags
 

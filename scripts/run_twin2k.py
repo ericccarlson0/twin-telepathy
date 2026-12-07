@@ -31,6 +31,7 @@ def main():
     ap.add_argument("--device-map", default=d.device_map, help="'auto' to shard across GPUs")
     ap.add_argument("--dtype", default=d.dtype, choices=["float32", "bfloat16", "float16"])
     ap.add_argument("--no-random-control", dest="random_control", action="store_false")
+    ap.add_argument("--no-standardize", dest="standardize", action="store_false")
     ap.add_argument("--save-deltas", action="store_true", help="save sparse weight patches")
     ap.add_argument("--seed", type=int, default=d.seed)
     args = vars(ap.parse_args())
