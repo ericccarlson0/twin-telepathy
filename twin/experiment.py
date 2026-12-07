@@ -27,7 +27,7 @@ from .importance import ActivationStats, StatsPool, collect_activation_stats, co
 from .models import DEFAULT_EXCLUDE, get_linear_layers, model_revision
 from .monitor import RunLogger
 from .steering import apply_edit, compute_masks, random_masks_like
-from .survey import build_person_data
+from .survey import build_person_data, question_prompts
 
 
 @dataclass
@@ -149,7 +149,7 @@ def run(cfg: Config, model, tokenizer, corpus: dict | None = None) -> Path:
 
 
 def sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: ActivationStats,
-          neg: ActivationStats, evaluate) -> list[dict]:
+          neg: ActivationStats, evaluate, ref: ActivationStats | None = None) -> list[dict]:
     baseline, base_acc = evaluate(":base")
     logger.log("baseline", **{f"nll/{author}": nll.mean for author, nll in baseline.items()})
     np.savez(logger.dir / "nll_base.npz", **{author: nll.per_chunk for author, nll in baseline.items()})
@@ -160,7 +160,7 @@ def sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: Activat
 
     results = []
     for rho in cfg.rho:
-        masks, mask_diags = compute_masks(layers, pos, neg, rho)
+        masks, mask_diags = compute_masks(layers, pos, neg, rho, ref)
         logger.save_jsonl(f"layers/masks_rho{rho:g}.jsonl", mask_diags)
         logger.log("masks", rho=rho, n_amp=sum(diag["n_amp"] for diag in mask_diags),
                    n_sup=sum(diag["n_sup"] for diag in mask_diags))
@@ -229,6 +229,7 @@ class SurveyConfig(Config):
     panel_size: int = 64
     contrast_k: int | None = None
     eval_batch_size: int = 16
+    mask_score: str = "ref"  # "ref": rank weights by their effect on question-only prompts; "contrast": on the stats
 
 
 def select_people(names: list[str], stats_frac: float, panel_size: int,
@@ -246,6 +247,17 @@ def _stats_rel_diff(a: ActivationStats, b: ActivationStats) -> dict:
             "counts_equal": a.count == b.count and a.n_tokens == b.n_tokens}
 
 
+def collect_ref_stats(model, tokenizer, layers, prompts: list[str], batch_size: int,
+                      pad_id: int) -> ActivationStats:
+    """Inputs at the last token of each question-only prompt (the position that predicts the answer), encoded as
+    in evaluation."""
+    bos = [tokenizer.bos_token_id] if tokenizer.bos_token_id is not None else []
+    ids = [bos + t for t in tokenizer(prompts, add_special_tokens=False)["input_ids"]]
+    last = [[0] * (len(t) - 1) + [1] for t in ids]
+    return collect_activation_stats(model, layers, make_batches(ids, batch_size, pad_id, last),
+                                    desc="stats:ref", total=n_batches(ids, batch_size))
+
+
 def run_survey(cfg: SurveyConfig, model, tokenizer, corpus: dict | None = None) -> Path:
     return run_survey_targets(cfg, model, tokenizer, [cfg.target], corpus)[0]
 
@@ -256,6 +268,7 @@ def run_survey_targets(cfg: SurveyConfig, model, tokenizer, targets: list[str],
     Each person's data and activation stats are built (or loaded from the cache) once and kept in
     memory across targets."""
     assert cfg.contrast == "others", "survey runs contrast against other people"
+    assert cfg.mask_score in ("ref", "contrast"), cfg.mask_score
     corpus = corpus if corpus is not None else load_corpus(cfg.data_dir)
     missing = [target for target in targets if target not in corpus]
     assert not missing, f"targets not in {cfg.data_dir}: {missing[:5]}"
@@ -266,6 +279,7 @@ def run_survey_targets(cfg: SurveyConfig, model, tokenizer, targets: list[str],
     n_params_total = sum(param.numel() for param in model.parameters())
     data, items, person_info, stats = {}, {}, {}, {}
     pool: StatsPool | None = None
+    ref: ActivationStats | None = None
     run_dirs = []
     for target in targets:
         tcfg = replace(cfg, target=target)
@@ -319,6 +333,13 @@ def run_survey_targets(cfg: SurveyConfig, model, tokenizer, targets: list[str],
             sets = {name: items[name] for name in (eval_panel if names is None else names)}
             return evaluate_items(model, tokenizer, sets, cfg.eval_batch_size, pad_id, tag=tag)
 
-        sweep(tcfg, logger, model, tokenizer, layers, pos, neg, evaluate)
+        # STEP: Reference inputs (once): question-only prompts of the stats set's non-held-out items
+        if cfg.mask_score == "ref" and ref is None:
+            prompts = sorted({prompt for name in base_stats_set
+                              for prompt in question_prompts(corpus[name][0][1], cfg.heldout_frac, cfg.seed)})
+            ref = collect_ref_stats(model, tokenizer, layers, prompts, cfg.eval_batch_size, pad_id)
+            logger.log("ref_stats", n_prompts=len(prompts), n_tokens=ref.n_tokens)
+
+        sweep(tcfg, logger, model, tokenizer, layers, pos, neg, evaluate, ref)
         run_dirs.append(logger.dir)
     return run_dirs

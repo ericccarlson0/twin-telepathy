@@ -93,16 +93,36 @@ def test_compute_masks_suppresses_weights_opposing_the_gap():
     assert diags[0]["out_gap_absmean"] == pytest.approx(2.0)
 
 
-def test_compute_masks_invariant_to_output_sign_flip(llama):
+def test_compute_masks_ref_ranks_by_effect_on_reference_inputs():
+    """Gap = 3*1 + 1*(-1) = 2 > 0. The contrast picks weight 0 (amp) and 1 (sup); on reference inputs (0, 5) only
+    weight 1 moves y, and along the gap when amplified."""
+    lin = torch.nn.Linear(2, 1, bias=False)
+    with torch.no_grad():
+        lin.weight.copy_(torch.tensor([[3.0, 1.0]]))
+    layers = {"l": lin}
+    pos = fake_stats(layers, lambda n, d: torch.tensor([1.0, -1.0]))
+    neg = fake_stats(layers, lambda n, d: torch.zeros(d))
+    ref = fake_stats(layers, lambda n, d: torch.tensor([0.0, 5.0]))
+    masks, diags = compute_masks(layers, pos, neg, rho=0.5, ref=ref)
+    assert masks["l"].amp.tolist() == [1] and masks["l"].sup.tolist() == []
+    assert diags[0]["ref_mean_absmean"] == pytest.approx(2.5)
+    ref_neg = fake_stats(layers, lambda n, d: torch.tensor([0.0, -5.0]))
+    masks, _ = compute_masks(layers, pos, neg, rho=0.5, ref=ref_neg)
+    assert masks["l"].amp.tolist() == [] and masks["l"].sup.tolist() == [1]
+
+
+@pytest.mark.parametrize("with_ref", [False, True])
+def test_compute_masks_invariant_to_output_sign_flip(llama, with_ref):
     """Negating a layer's output rows (a function-preserving reparametrization, given its readers are negated too)
     leaves the masks unchanged."""
     layers = get_linear_layers(llama)
     pos, neg = random_contrast(layers, seed=3)
+    ref = random_contrast(layers, seed=4)[0] if with_ref else None
     name = next(iter(layers))
-    before, _ = compute_masks({name: layers[name]}, pos, neg, rho=0.0625)
+    before, _ = compute_masks({name: layers[name]}, pos, neg, rho=0.0625, ref=ref)
     with torch.no_grad():
         layers[name].weight[::2].neg_()
-    after, _ = compute_masks({name: layers[name]}, pos, neg, rho=0.0625)
+    after, _ = compute_masks({name: layers[name]}, pos, neg, rho=0.0625, ref=ref)
     with torch.no_grad():
         layers[name].weight[::2].neg_()
     assert torch.equal(before[name].amp.sort().values, after[name].amp.sort().values)

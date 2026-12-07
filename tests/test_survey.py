@@ -4,7 +4,7 @@ import torch
 from twin.data import make_batches
 from twin.evaluate import evaluate_items
 from twin.importance import collect_activation_stats
-from twin.survey import Item, build_person_data, is_heldout, parse_survey
+from twin.survey import Item, build_person_data, is_heldout, parse_survey, question_prompts
 
 SURVEY = """Intro to the section.
 [Descriptive Information]
@@ -101,6 +101,8 @@ def test_heldout_items_are_removed_from_training_and_shared_across_people(tokeni
     text = tokenizer.decode(data.train[0])
     assert "Is talkative" not in text and "third daughter" not in text and "Is curious" in text
     assert answer_text(tokenizer, data) == [" B A A C bear"]
+    all_prompts = [it.prompt for b in parse_survey(SURVEY)[0] for it in b.items]
+    assert question_prompts(SURVEY, 0.5, seed) == [p for p in all_prompts if p not in {it.prompt for it in items}]
 
 
 def test_fingerprint_depends_on_masks(tokenizer):
@@ -193,3 +195,21 @@ def test_run_survey_targets_leave_one_out_contrast(llama, tokenizer, tmp_path, s
         contrast = next(e for e in evs if e["event"] == "contrast")
         others = json.loads((d / "people.json").read_text())["contrast"]
         assert contrast["neg_tokens"] > 0 and len(others) == len(set(stats_set) - {d.name.split("_")[-1]})
+
+
+def test_run_survey_targets_collects_ref_stats_once(llama, tokenizer, tmp_path):
+    import json
+
+    from twin.experiment import SurveyConfig, run_survey_targets
+
+    corpus = _people(5)
+    cfg = SurveyConfig(model=str(tmp_path), data_dir="unused", stats_frac=1.0, panel_size=4,
+                       heldout_frac=0.5, max_len=64, batch_size=2, rho=[0.1],
+                       run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
+    run_dirs = run_survey_targets(cfg, llama, tokenizer, ["p1", "p3"], corpus)
+    refs = [[json.loads(line) for line in (d / "events.jsonl").read_text().splitlines()
+             if json.loads(line)["event"] == "ref_stats"] for d in run_dirs]
+    assert len(refs[0]) == 1 and refs[1] == []
+    assert refs[0][0]["n_prompts"] == refs[0][0]["n_tokens"] > 0  # one (last) token per prompt
+    diags = [json.loads(line) for line in (run_dirs[1] / "layers" / "masks_rho0.1.jsonl").read_text().splitlines()]
+    assert all("ref_mean_absmean" in d for d in diags)

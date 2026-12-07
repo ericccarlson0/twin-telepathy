@@ -149,6 +149,12 @@ def is_heldout(item: Item, frac: float, seed: int) -> bool:
     return int.from_bytes(h[:8], "big") / 2**64 < frac
 
 
+def question_prompts(text: str, heldout_frac: float = 0.1, seed: int = 0) -> list[str]:
+    """Question-only prompts (as evaluated, ending in "Answer:") of the survey's items that are not held out."""
+    blocks, _ = parse_survey(text)
+    return [item.prompt for b in blocks for item in b.items if not is_heldout(item, heldout_frac, seed)]
+
+
 def _encode(tokenizer, texts: list[str]) -> list[list[int]]:
     return tokenizer(texts, add_special_tokens=False)["input_ids"] if texts else []
 

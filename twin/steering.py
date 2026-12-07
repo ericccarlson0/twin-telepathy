@@ -51,6 +51,7 @@ def compute_masks(
     pos: ActivationStats,
     neg: ActivationStats,
     rho: float,
+    ref: ActivationStats | None = None,
 ) -> tuple[dict[str, LayerMasks], list[dict]]:
     """Signed, sign-aware directional contrast.
 
@@ -58,6 +59,10 @@ def compute_masks(
     amp = top_rho(A) & (A > 0);  sup = top_rho(-A) & (A < 0).
     To first order, both edits widen |E_pos[y_i] - E_neg[y_i]| for the edited output y_i; unlike ranking D
     itself, this is invariant to flipping the sign of an output unit (negating its row and its readers).
+
+    With `ref` (inputs at evaluation, e.g. question-only prompts), weights are ranked by their effect there instead:
+    A = sign(gap_i) * W_ij * mu_ref_j, so that scaling W_ij moves y_i, on the reference inputs, along the gap
+    (to first order: amp by +alpha * A, sup by +beta * |A|). The contrast only sets the direction, sign(gap_i).
 
     Rank per layer (each layer contributes at most rho of its weights to each tail).
     Done in float32 on each weight's own device; indices stay on that device.
@@ -70,7 +75,7 @@ def compute_masks(
         d = directional_scores(mod, diff)
         ax = input_axis(mod)
         gap = d.sum(ax, keepdim=True)  # per output unit, broadcastable against d
-        a = d * torch.sign(gap)
+        a = (d if ref is None else directional_scores(mod, ref.mean(name))) * torch.sign(gap)
         amp = top_fraction_mask(a, rho).reshape(-1) & (a.reshape(-1) > 0)
         sup = top_fraction_mask(-a, rho).reshape(-1) & (a.reshape(-1) < 0)
         masks[name] = LayerMasks(amp=amp.nonzero().squeeze(1), sup=sup.nonzero().squeeze(1))
@@ -86,6 +91,7 @@ def compute_masks(
             "out_gap_absmean": gap.abs().mean().item(),
             "mean_diff_rel": (diff.abs().mean() / (0.5 * (rp + rn)).mean().clamp_min(1e-12)).item(),
             **_log_ratio_stats(rp.float(), rn.float()),
+            **({"ref_mean_absmean": ref.mean(name).abs().mean().item()} if ref is not None else {}),
         })
     return masks, diags
 
