@@ -231,6 +231,7 @@ class SurveyConfig(Config):
     contrast_k: int | None = None
     eval_batch_size: int = 16
     mask_score: str = "ref"  # "ref": rank weights by their effect on question-only prompts; "contrast": on the stats
+    stat_positions: str = "predicting"  # stats at the positions that predict answer tokens ("predicting") or "answer"
 
 
 def select_people(names: list[str], stats_frac: float, panel_size: int,
@@ -300,7 +301,7 @@ def run_survey_targets(cfg: SurveyConfig, model, tokenizer, targets: list[str],
             if name not in data:
                 (_, text), = corpus[name]
                 data[name], items[name] = build_person_data(tokenizer, text, name, cfg.max_len,
-                                                            cfg.heldout_frac, cfg.seed)
+                                                            cfg.heldout_frac, cfg.seed, cfg.stat_positions)
                 person_info[name] = {"n_train_chunks": len(data[name].train),
                                      "n_answer_tokens": sum(map(sum, data[name].train_masks)),
                                      "n_items": len(items[name])}

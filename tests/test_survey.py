@@ -105,6 +105,17 @@ def test_heldout_items_are_removed_from_training_and_shared_across_people(tokeni
     assert question_prompts(SURVEY, 0.5, seed) == [p for p in all_prompts if p not in {it.prompt for it in items}]
 
 
+def test_build_person_data_predicting_positions_precede_answers(tokenizer):
+    answer, _ = build_person_data(tokenizer, SURVEY, "p", 10_000)
+    pred, _ = build_person_data(tokenizer, SURVEY, "p", 10_000, stat_positions="predicting")
+    assert answer.train == pred.train and len(pred.train) == 1
+    a, p = answer.train_masks[0], pred.train_masks[0]
+    assert p[:-1] == a[1:] and p[-1] == 0 and sum(p) == sum(a)
+    assert answer.fingerprint() != pred.fingerprint()  # separate stats caches
+    with pytest.raises(ValueError):
+        build_person_data(tokenizer, SURVEY, "p", stat_positions="next")
+
+
 def test_fingerprint_depends_on_masks(tokenizer):
     data, _ = build_person_data(tokenizer, SURVEY, "p", 10_000, 0.0)
     fp = data.fingerprint()

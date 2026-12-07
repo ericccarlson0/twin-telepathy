@@ -160,10 +160,16 @@ def _encode(tokenizer, texts: list[str]) -> list[list[int]]:
 
 
 def build_person_data(tokenizer, text: str, name: str, max_len: int = 512,
-                      heldout_frac: float = 0.1, seed: int = 0) -> tuple[AuthorData, list[Item]]:
+                      heldout_frac: float = 0.1, seed: int = 0,
+                      stat_positions: str = "answer") -> tuple[AuthorData, list[Item]]:
     """Survey minus held-out items -> one continuous text, tokenized segment by segment and cut into max_len 
     chunks (chunks without answers are dropped).
-    Held-out items -> evaluation items (question-only prompts)."""
+    Held-out items -> evaluation items (question-only prompts).
+
+    stat_positions: which tokens count toward activation stats (`train_masks`): "answer" (the answer tokens) or
+    "predicting" (the positions whose next token is an answer token, i.e. one earlier)."""
+    if stat_positions not in ("answer", "predicting"):
+        raise ValueError(stat_positions)
     blocks, _ = parse_survey(text)
     items, train = [], []
     for b in blocks:
@@ -185,6 +191,9 @@ def build_person_data(tokenizer, text: str, name: str, max_len: int = 512,
     for (_, is_answer), t in zip(segs, _encode(tokenizer, [s for s, _ in segs])):
         ids += t
         mask += [int(is_answer)] * len(t)
+
+    if stat_positions == "predicting":
+        mask = mask[1:] + [0]
 
     bos = [tokenizer.bos_token_id] if tokenizer.bos_token_id is not None else []
     body = max_len - len(bos)

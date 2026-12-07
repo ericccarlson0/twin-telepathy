@@ -27,6 +27,7 @@ def main():
     ap.add_argument("--batch-size", type=int, default=d.batch_size)
     ap.add_argument("--eval-batch-size", type=int, default=d.eval_batch_size)
     ap.add_argument("--mask-score", default=d.mask_score, choices=["ref", "contrast"])
+    ap.add_argument("--stat-positions", default=d.stat_positions, choices=["predicting", "answer"])
     ap.add_argument("--device", default=d.device)
     ap.add_argument("--device-map", default=d.device_map, help="'auto' to shard across GPUs")
     ap.add_argument("--dtype", default=d.dtype, choices=["float32", "bfloat16", "float16"])
