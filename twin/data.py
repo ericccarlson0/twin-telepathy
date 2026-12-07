@@ -5,6 +5,7 @@ Expected Layout:  <data_dir>/<author>/<doc>.txt   (one directory per author)
 from __future__ import annotations
 
 import hashlib
+import json
 import random
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -34,6 +35,64 @@ class AuthorData:
         for m in self.train_masks or []:
             h.update(np.asarray(m, dtype=np.int8).tobytes())
         return h.hexdigest()[:12]
+
+
+@dataclass
+class MemoirData:
+    author_data: AuthorData
+    test_ids: list[int]
+    score_ranges: list[tuple[int, int]]
+
+
+def load_memoirs(root: str | Path) -> dict[str, MemoirData]:
+    """Read the token files and chunk manifests from a memoir preflight."""
+    root = Path(root)
+    summary = json.loads((root / "summary.json").read_text(encoding="utf-8"))
+    if summary["chunk_limit"] != 512 or summary["lookback"] != 512:
+        raise ValueError("memoir manifests require a 512-token chunk limit and lookback")
+    memoirs = {}
+    for book in summary["books"]:
+        if book["status"] != "tokenized draft":
+            continue
+        name = book["id"]
+        if Path(name).name != name or name in {".", ".."} or name in memoirs:
+            raise ValueError(f"invalid or repeated memoir ID: {name}")
+        folder = root / name
+        ids = json.loads((folder / "tokens.json").read_text(encoding="utf-8"))
+        chunks = json.loads((folder / "chunks.json").read_text(encoding="utf-8"))
+        if set(chunks) != {"train", "test"} or not all(chunks.values()):
+            raise ValueError(f"{name}: expected nonempty train and test splits")
+        cursor = 0
+        splits = {}
+        for split in ("train", "test"):
+            splits[split] = []
+            for chunk in chunks[split]:
+                start, end = chunk["token_start"], chunk["token_end"]
+                if start != cursor or not 0 < end - start <= 512 or end > len(ids):
+                    raise ValueError(f"{name}: invalid chunk boundaries")
+                tokens = ids[start:end]
+                digest = hashlib.sha256(",".join(map(str, tokens)).encode("ascii")).hexdigest()
+                if digest != chunk["token_sha256"]:
+                    raise ValueError(f"{name}: chunk token hash mismatch")
+                splits[split].append(tokens)
+                cursor = end
+        if cursor != len(ids):
+            raise ValueError(f"{name}: chunks do not cover the token stream")
+        test_start = chunks["test"][0]["token_start"]
+        if len(ids) - test_start <= 512:
+            raise ValueError(f"{name}: no scored test tokens after lookback")
+        ranges = []
+        for chunk in chunks["test"]:
+            start, end = chunk["token_start"], chunk["token_end"]
+            first = min(end, max(start, test_start + 512))
+            if (chunk["score_start"], chunk["score_end"]) != (first, end):
+                raise ValueError(f"{name}: invalid test score range")
+            ranges.append((first - test_start, end - test_start))
+        data = AuthorData(name, splits["train"], splits["test"], [name])
+        memoirs[name] = MemoirData(data, ids[test_start:], ranges)
+    if not memoirs:
+        raise ValueError(f"no tokenized memoirs in {root}")
+    return memoirs
 
 
 def load_corpus(data_dir: str | Path) -> dict[str, list[tuple[str, str]]]:

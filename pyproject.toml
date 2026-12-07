@@ -13,6 +13,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+lora = ["peft==0.22.0"]
 # Optimized linear-attention kernels for e.g., Qwen3.5 / Qwen3.6 (CUDA only).
 # Without, transformers falls back to a much slower PyTorch path.
 # uv sync --extra cuda

@@ -32,16 +32,17 @@ def parse_dtype(name: str) -> torch.dtype:
 
 
 def load_model(name: str, device: str | None = None, dtype: str = "float32",
-               device_map: str | None = None):
+               device_map: str | None = None, *, revision: str | None = None):
     """HF causal LM + tokenizer in eval mode. Returns (model, tokenizer).
     device_map="auto" shards a model across all visible GPUs (overrides `device`)."""
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    tok = AutoTokenizer.from_pretrained(name)
+    tok = AutoTokenizer.from_pretrained(name, revision=revision)
     if tok.pad_token_id is None:
         tok.pad_token = tok.eos_token
     model, info = AutoModelForCausalLM.from_pretrained(
-        name, dtype=parse_dtype(dtype), device_map=device_map, output_loading_info=True)
+        name, revision=revision, dtype=parse_dtype(dtype), device_map=device_map,
+        output_loading_info=True)
     if info.get("missing_keys"):
         missing = sorted(info["missing_keys"])
         raise RuntimeError(f"{len(missing)} weights missing from checkpoint: {missing[:5]}")
