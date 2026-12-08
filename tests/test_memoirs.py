@@ -1,0 +1,106 @@
+import json
+
+import pytest
+import torch
+import torch.nn.functional as F
+
+from twin.data import load_memoirs, make_batches
+from twin.evaluate import chunk_nll
+from twin.memoir_prep import chunk_spans, partition_train_test, prepare_bundle
+
+
+class CharTokenizer:
+    """One token per (ASCII) character, with offsets, like a fast tokenizer."""
+
+    def __call__(self, text, add_special_tokens=False, return_offsets_mapping=False, verbose=False):
+        ids = [ord(c) for c in text]
+        return {"input_ids": ids, "offset_mapping": [(i, i + 1) for i in range(len(ids))]}
+
+
+def _paragraphs(n, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    words = ["alpha", "beta", "gamma", "delta", "epsilon"]
+    return "\n\n".join(" ".join(words[int(i)] for i in torch.randint(0, 5, (int(torch.randint(2, 9, (1,), generator=g)),),
+                                                                       generator=g))
+                       for _ in range(n)) + "\n"
+
+
+def _bundle(root, books, limit=48, checkpoint="tiny", revision=None):
+    for i, name in enumerate(books):
+        (root / name).mkdir(parents=True)
+        (root / name / "draft.txt").write_text(_paragraphs(30, seed=i))
+    return prepare_bundle(root, CharTokenizer(), checkpoint=checkpoint, revision=revision,
+                          tokenizer_sha256="x", limit=limit)
+
+
+def test_chunk_spans_cut_at_last_paragraph_break_else_hard():
+    assert list(chunk_spans(25, [0, 4, 9, 25], limit=10)) == [(0, 9), (9, 19), (19, 25)]
+    assert list(chunk_spans(12, [0, 12], limit=5)) == [(0, 5), (5, 10), (10, 12)]
+
+
+def test_partition_at_chunk_boundary_nearest_train_frac():
+    ends = [30, 60, 85, 92, 100]
+    chunks = [{"token_end": e} for e in ends]
+    split = partition_train_test(chunks)
+    assert [c["token_end"] for c in split["train"]] == [30, 60, 85, 92]  # 92 is nearest 90
+    assert split["test"] == chunks[4:]
+
+
+def test_load_memoirs_previous_chunk_is_context(tmp_path):
+    summary = _bundle(tmp_path, ["a--one", "b--two"])
+    books, loaded = load_memoirs(tmp_path)
+    assert loaded == summary and sorted(books) == ["a--one", "b--two"]
+    ids = json.loads((tmp_path / "a--one" / "tokens.json").read_text())
+    chunks = json.loads((tmp_path / "a--one" / "chunks.json").read_text())
+    spans = [(c["token_start"], c["token_end"]) for c in chunks["train"] + chunks["test"]]
+    book = books["a--one"]
+    seqs, masks = book.train + book.heldout, book.train_masks + book.heldout_masks
+    assert len(seqs) == len(spans) and len(book.heldout) == len(chunks["test"])
+    for i, ((start, end), seq, mask) in enumerate(zip(spans, seqs, masks)):
+        ctx = spans[i - 1][0] if i else start
+        assert seq == ids[ctx:end] and mask == [0] * (start - ctx) + [1] * (end - start)
+    # the first test chunk is read after the last train chunk; every token is counted exactly once
+    assert book.heldout[0][: book.heldout_masks[0].index(1)] == ids[slice(*spans[len(book.train) - 1])]
+    assert sum(map(sum, masks)) == len(ids) == book.n_train_tokens + sum(map(sum, book.heldout_masks))
+    assert all(len(c["token_sha256"]) == 64 for c in chunks["train"])
+
+
+def test_load_memoirs_rejects_changed_files(tmp_path):
+    _bundle(tmp_path, ["a--one"])
+    draft = tmp_path / "a--one" / "draft.txt"
+    draft.write_text(draft.read_text() + "more\n")
+    with pytest.raises(ValueError, match="draft.txt does not match"):
+        load_memoirs(tmp_path)
+
+
+def test_chunk_nll_scores_only_masked_tokens(llama):
+    seqs = [[5, 6, 7, 8, 9, 10], [11, 12, 13, 14]]
+    masks = [[0, 0, 1, 1, 1, 1], [1, 1, 1, 1]]
+    out = chunk_nll(llama, seqs, batch_size=2, pad_id=257, masks=masks)
+    assert out.ntok.tolist() == [4, 3]  # the first token of a sequence has no prediction
+    with torch.no_grad():
+        for seq, mask, nll in zip(seqs, masks, out.nll):
+            ids = torch.tensor([seq])
+            tok = F.cross_entropy(llama(ids).logits[0, :-1], ids[0, 1:], reduction="none")
+            assert nll == pytest.approx(float((tok * torch.tensor(mask[1:])).sum()), rel=1e-5)
+    batch = next(make_batches(seqs, 2, 257, masks))
+    assert batch["stat_mask"][1].tolist() == [1, 1, 1, 1, 0, 0]
+
+
+def test_run_on_memoir_bundle(llama, tokenizer, tmp_path):
+    from twin.experiment import Config, run
+
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    _bundle(tmp_path / "memoirs", ["a--one", "b--two", "c--three"], checkpoint=str(model_dir), revision="local")
+    cfg = Config(model=str(model_dir), data_dir=str(tmp_path / "memoirs"), target="b--two", batch_size=2,
+                 rho=[0.1], run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
+    run_dir = run(cfg, llama, tokenizer)
+    results = json.loads((run_dir / "results.json").read_text())
+    books, _ = load_memoirs(tmp_path / "memoirs")
+    per_author = results[0]["per_author"]
+    assert per_author["b--two"]["n_chunks"] == len(books["b--two"].heldout)
+    assert json.loads((run_dir / "data.json").read_text())["books"][1]["id"] == "b--two"
+
+    with pytest.raises(ValueError, match="tokenized for"):
+        run(Config(**{**cfg.__dict__, "model": str(tmp_path)}), llama, tokenizer)

@@ -27,16 +27,18 @@ class ChunkNLL:
 
 @torch.no_grad()
 def chunk_nll(model, chunks: list[list[int]], batch_size: int, pad_id: int,
-              desc: str = "eval") -> ChunkNLL:
+              desc: str = "eval", masks: list[list[int]] | None = None) -> ChunkNLL:
+    """NLL per sequence, summed over the scored tokens: those with mask 1 (`masks`, e.g. a chunk after its context)
+    or, without masks, every token but the first."""
     device = next(model.parameters()).device
     nlls, ntoks = [], []
-    for b in tqdm(make_batches(chunks, batch_size, pad_id), total=n_batches(chunks, batch_size),
+    for b in tqdm(make_batches(chunks, batch_size, pad_id, masks), total=n_batches(chunks, batch_size),
                   desc=desc, leave=False):
         ids = b["input_ids"].to(device)
         attention_mask = b["attention_mask"].to(device)
         logits = model(input_ids=ids, attention_mask=attention_mask, use_cache=False).logits[:, :-1].float()
         tgt = ids[:, 1:]
-        mask = attention_mask[:, 1:].bool()
+        mask = (b["stat_mask"] if masks is not None else attention_mask)[:, 1:].to(device).bool()
         tok_nll = F.cross_entropy(logits.transpose(1, 2), tgt, reduction="none")
         nlls.append((tok_nll * mask).sum(1).cpu().double())
         ntoks.append(mask.sum(1).cpu())
@@ -44,9 +46,10 @@ def chunk_nll(model, chunks: list[list[int]], batch_size: int, pad_id: int,
 
 
 def evaluate_authors(model, heldout: dict[str, list[list[int]]], batch_size: int, pad_id: int,
-                     tag: str = "") -> dict[str, ChunkNLL]:
-    return {author: chunk_nll(model, chunk, batch_size, pad_id, desc=f"eval{tag}:{author}")
-            for author, chunk in heldout.items()}
+                     tag: str = "", masks: dict[str, list[list[int]]] | None = None) -> dict[str, ChunkNLL]:
+    return {author: chunk_nll(model, chunks, batch_size, pad_id, desc=f"eval{tag}:{author}",
+                              masks=None if masks is None else masks[author])
+            for author, chunks in heldout.items()}
 
 
 @torch.no_grad()

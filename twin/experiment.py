@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .data import AuthorData, build_author_data, load_corpus, make_batches, n_batches
+from .data import AuthorData, load_corpus, load_memoirs, make_batches, n_batches
 from .evaluate import compare, compare_acc, evaluate_authors, evaluate_items, generate
 from .importance import ActivationStats, StatsPool, collect_activation_stats, combine_stats
 from .models import DEFAULT_EXCLUDE, get_linear_layers, model_revision
@@ -33,16 +33,13 @@ from .survey import build_person_data, question_prompts
 @dataclass
 class Config:
     model: str = "Qwen/Qwen3-4B"
-    data_dir: str = "data/authors"
-    target: str = ""
-    contrast: str = "others"  # "others" or a path to a <dir>/<name>/*.txt general corpus
+    data_dir: str = "data/memoirs"  # a bundle prepared by twin/memoir_prep.py
+    target: str = ""  # book ID (author--title)
+    contrast: str = "others"  # "others" or a path to another prepared bundle (all of its books' train chunks)
     pool: str = "balanced"  # how other authors' stats are merged: balanced | pooled
     rho: list[float] = field(default_factory=lambda: [0.01])
     alpha: list[float] = field(default_factory=lambda: [0.10])
     beta: list[float] = field(default_factory=lambda: [0.10])
-    max_len: int = 512
-    heldout_frac: float = 0.1
-    max_heldout_chunks: int = 64  # per author, for eval
     batch_size: int = 8
     eval_batch_size: int = 4
     device: str | None = None
@@ -92,17 +89,34 @@ def get_stats(model, layers, data: AuthorData, cfg: Config, logger: RunLogger, p
         model, layers, make_batches(data.train, cfg.batch_size, pad_id, data.train_masks),
         desc=f"stats:{cache_tag}", total=n_batches(data.train, cfg.batch_size))
     stats.save(path)
-    meta.update(corpus=cache_tag, max_len=cfg.max_len, n_chunks=len(data.train),
+    meta.update(corpus=cache_tag, n_chunks=len(data.train),
                 n_tokens=stats.n_tokens, n_layers=len(meta.pop("layers")))
     path.with_suffix(".json").write_text(json.dumps(meta, indent=2))
     logger.log("stats_collected", corpus=cache_tag, n_tokens=stats.n_tokens, path=str(path))
     return stats
 
 
-def run(cfg: Config, model, tokenizer, corpus: dict | None = None) -> Path:
+def load_bundle(path: str, cfg: Config) -> tuple[dict[str, AuthorData], dict]:
+    """load_memoirs, checking that the bundle was tokenized for the model being steered."""
+    books, summary = load_memoirs(path)
+    expected = (cfg.model, model_revision(cfg.model))
+    if (summary["checkpoint"], summary["revision"]) != expected:
+        raise ValueError(f"{path} was tokenized for {summary['checkpoint']}@{summary['revision']}, "
+                         f"not {expected[0]}@{expected[1]}; re-run twin.memoir_prep")
+    return books, summary
+
+
+def _summary_sha256(path: str) -> str:
+    return hashlib.sha256((Path(path) / "summary.json").read_bytes()).hexdigest()
+
+
+def run(cfg: Config, model, tokenizer, books: dict[str, AuthorData] | None = None) -> Path:
+    """Memoirs: stats on every train chunk (in the context of the previous chunk); NLL on every test chunk."""
     torch.manual_seed(cfg.seed)
-    corpus = corpus if corpus is not None else load_corpus(cfg.data_dir)
-    assert cfg.target in corpus, f"target {cfg.target!r} not in {sorted(corpus)}"
+    summary = None
+    if books is None:
+        books, summary = load_bundle(cfg.data_dir, cfg)
+    assert cfg.target in books, f"target {cfg.target!r} not in {sorted(books)}"
     logger = RunLogger(cfg.run_root, _slug(cfg.target), asdict(cfg))
     pad_id = tokenizer.pad_token_id
     layers = get_linear_layers(model, cfg.include, cfg.exclude)
@@ -110,31 +124,34 @@ def run(cfg: Config, model, tokenizer, corpus: dict | None = None) -> Path:
                n_params_steerable=sum(module.weight.numel() for module in layers.values()),
                n_params_total=sum(param.numel() for param in model.parameters()))
 
-    # STEP: Data
-    authors: dict[str, AuthorData] = {}
-    for author, docs in corpus.items():
-        authors[author] = build_author_data(tokenizer, docs, author, cfg.max_len, cfg.heldout_frac,
-                                            cfg.max_heldout_chunks, cfg.seed)
-        logger.log("author_data", author=author, n_docs=len(docs),
-                   n_train_chunks=len(authors[author].train),
-                   n_train_tokens=authors[author].n_train_tokens,
-                   n_heldout_chunks=len(authors[author].heldout))
-    heldout = {author: author_data.heldout for author, author_data in authors.items()
-               if author_data.heldout}
+    # STEP: Data (fingerprints of every file used: summary.json, and each book's draft / tokens / chunks)
+    if summary is not None:
+        logger.save_json("data.json", {"data_dir": cfg.data_dir, "summary_sha256": _summary_sha256(cfg.data_dir),
+                                       **summary})
+    for name, book in books.items():
+        logger.log("author_data", quiet=True, author=name, n_train_chunks=len(book.train),
+                   n_train_tokens=book.n_train_tokens, n_heldout_chunks=len(book.heldout),
+                   n_heldout_tokens=sum(map(sum, book.heldout_masks or [])))
+    heldout = {name: book.heldout for name, book in books.items() if book.heldout}
+    heldout_masks = {name: books[name].heldout_masks for name in heldout}
     assert cfg.target in heldout, "target has no held-out chunks"
+    logger.log("data", n_books=len(books), n_heldout_tokens_target=sum(map(sum, heldout_masks[cfg.target])))
 
     # STEP: Collect Activations
-    pos = get_stats(model, layers, authors[cfg.target], cfg, logger, pad_id, cfg.target)
+    pos = get_stats(model, layers, books[cfg.target], cfg, logger, pad_id, cfg.target)
     if cfg.contrast == "others":
-        others = [author for author in authors if author != cfg.target]
-        assert others, "need at least one other author for contrast='others'"
-        neg = combine_stats([get_stats(model, layers, authors[author], cfg, logger, pad_id, author)
-                             for author in others], cfg.pool)
+        others = [name for name in books if name != cfg.target]
+        assert others, "need at least one other book for contrast='others'"
+        neg = combine_stats((get_stats(model, layers, books[name], cfg, logger, pad_id, name)
+                             for name in others), cfg.pool)
     else:
-        contrast_corpus = load_corpus(cfg.contrast)
-        contrast_docs = [doc for docs in contrast_corpus.values() for doc in docs]
-        contrast_data = build_author_data(tokenizer, contrast_docs, "contrast", cfg.max_len, 0.0,
-                                          0, cfg.seed)
+        contrast_books, contrast_summary = load_bundle(cfg.contrast, cfg)
+        logger.save_json("contrast_data.json", {"data_dir": cfg.contrast,
+                                                "summary_sha256": _summary_sha256(cfg.contrast),
+                                                **contrast_summary})
+        contrast_data = AuthorData("contrast", [s for b in contrast_books.values() for s in b.train], [],
+                                   sorted(contrast_books),
+                                   [m for b in contrast_books.values() for m in b.train_masks])
         neg = get_stats(model, layers, contrast_data, cfg, logger, pad_id,
                         "contrast_" + Path(cfg.contrast).name)
     logger.log("contrast", pos_tokens=pos.n_tokens, neg_tokens=neg.n_tokens, mode=cfg.contrast,
@@ -143,7 +160,7 @@ def run(cfg: Config, model, tokenizer, corpus: dict | None = None) -> Path:
     # STEP: Baseline, Modify + Evaluate, Restore
     def evaluate(tag, names=None):
         sets = heldout if names is None else {name: heldout[name] for name in names}
-        return evaluate_authors(model, sets, cfg.eval_batch_size, pad_id, tag=tag), {}
+        return evaluate_authors(model, sets, cfg.eval_batch_size, pad_id, tag=tag, masks=heldout_masks), {}
 
     sweep(cfg, logger, model, tokenizer, layers, pos, neg, evaluate)
     return logger.dir
@@ -230,6 +247,8 @@ class SurveyConfig(Config):
     panel_size: int = 64
     contrast_k: int | None = None
     eval_batch_size: int = 16
+    heldout_frac: float = 0.1  # fraction of survey items held out (by a hash of the prompt)
+    max_len: int = 512  # survey sequences
     mask_score: str = "ref"  # "ref": rank weights by their effect on question-only prompts; "contrast": on the stats
     stat_positions: str = "predicting"  # stats at the positions that predict answer tokens ("predicting") or "answer"
 
