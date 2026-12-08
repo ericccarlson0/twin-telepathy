@@ -239,7 +239,7 @@ def sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: Activat
 class SurveyConfig(Config):
     """Twin-2K-500: (data_dir: <dir>/<pid>/wave1_3.txt).
 
-    Activation stats count answer tokens only.
+    One sequence per answer (the question alone, then the answer); activation stats count answer tokens only.
     Stats are computed for a `stats_frac` of people; the contrast is all other people in that set (or a random
     `contrast_k` of them); evaluation is on a fixed  panel of `panel_size` people from that set."""
     data_dir: str = "data/twin2k/people"
@@ -250,7 +250,7 @@ class SurveyConfig(Config):
     heldout_frac: float = 0.1  # fraction of survey items held out (by a hash of the prompt)
     max_len: int = 512  # survey sequences
     mask_score: str = "ref"  # "ref": rank weights by their effect on question-only prompts; "contrast": on the stats
-    stat_positions: str = "predicting"  # stats at the positions that predict answer tokens ("predicting") or "answer"
+    questions: str = "all"  # question types whose answers count (stats, evaluation, reference prompts): "all", "choice"
 
 
 def select_people(names: list[str], stats_frac: float, panel_size: int,
@@ -319,9 +319,9 @@ def run_survey_targets(cfg: SurveyConfig, model, tokenizer, targets: list[str],
         for name in sorted({target, *others, *eval_panel}):
             if name not in data:
                 (_, text), = corpus[name]
-                data[name], items[name] = build_person_data(tokenizer, text, name, cfg.max_len,
-                                                            cfg.heldout_frac, cfg.seed, cfg.stat_positions)
-                person_info[name] = {"n_train_chunks": len(data[name].train),
+                data[name], items[name] = build_person_data(tokenizer, text, name, cfg.heldout_frac,
+                                                            cfg.seed, cfg.questions)
+                person_info[name] = {"n_train_seqs": len(data[name].train),
                                      "n_answer_tokens": sum(map(sum, data[name].train_masks)),
                                      "n_items": len(items[name])}
             logger.log("person_data", quiet=True, person=name, **person_info[name])
@@ -357,7 +357,8 @@ def run_survey_targets(cfg: SurveyConfig, model, tokenizer, targets: list[str],
         # STEP: Reference inputs (once): question-only prompts of the stats set's non-held-out items
         if cfg.mask_score == "ref" and ref is None:
             prompts = sorted({prompt for name in base_stats_set
-                              for prompt in question_prompts(corpus[name][0][1], cfg.heldout_frac, cfg.seed)})
+                              for prompt in question_prompts(corpus[name][0][1], cfg.heldout_frac, cfg.seed,
+                                                                cfg.questions)})
             ref = collect_ref_stats(model, tokenizer, layers, prompts, cfg.eval_batch_size, pad_id)
             logger.log("ref_stats", n_prompts=len(prompts), n_tokens=ref.n_tokens)
 

@@ -57,36 +57,40 @@ def test_parse_survey_letters_items_and_rendering():
     choice, talkative, curious, text = items
     assert choice.options == (" A", " B", " C") and "  B - 30-49" in choice.prompt
     assert choice.prompt.endswith("Answer:") and "50-64\nAnswer:" in choice.prompt
-    assert talkative.prompt.endswith("1. Is talkative\nAnswer:")
+    assert talkative.prompt.endswith("1. Is talkative\nAnswer:") and talkative.options == (" A", " B", " C")
     assert "Is talkative" not in curious.prompt
     assert text.options == ()
-    multi = "".join(s for s, is_answer, _ in blocks[3].segments if is_answer)
-    assert multi == " A C" and not blocks[3].items  # multi-select: stats only
-    form = [s for s, is_answer, _ in blocks[5].segments if is_answer]
-    assert form == [" bear"] and not blocks[5].items  # forms: stats only
+    assert not blocks[0].examples  # instructions are dropped
+    multi = blocks[3].examples
+    assert [ex.answer for ex in multi] == [" A", " C"] and not blocks[3].items  # one sequence per option
+    assert multi[0].prompt == multi[1].prompt and multi[0].prompt.endswith("  C - Green\nAnswer:")
+    form = blocks[5].examples
+    assert [(ex.prompt, ex.answer) for ex in form] == [("Write words.\nQuestion Type: Text Entry (Form)\nword 1:", " bear")]
+    assert not blocks[5].items  # forms: stats only
 
 
-def test_parse_survey_keeps_unparseable_block_as_context():
+def test_parse_survey_drops_unparseable_block():
     blocks, n_bad = parse_survey("Q?\nQuestion Type: Single Choice\nAnswer: 1 - x")
-    assert n_bad == 1 and not blocks[0].items and not blocks[0].segments[0][1]
+    assert n_bad == 1 and not blocks[0].examples and not blocks[0].items
 
 
 def answer_text(tokenizer, data):
     return [tokenizer.decode([t for t, m in zip(c, mk) if m]) for c, mk in zip(data.train, data.train_masks)]
 
 
-def test_build_person_data_masks_exactly_the_answers(tokenizer):
-    data, items = build_person_data(tokenizer, SURVEY, "p", max_len=10_000, heldout_frac=0.0)
-    assert items == [] and len(data.train) == 1
-    assert answer_text(tokenizer, data) == [" B C A A C Emily bear"]
-    assert tokenizer.decode(data.train[0]).startswith("Intro to the section.")
-    assert "[No Answer Provided]" not in tokenizer.decode(data.train[0])
-
-
-def test_build_person_data_chunks_drop_answerless_chunks(tokenizer):
-    data, _ = build_person_data(tokenizer, SURVEY, "p", max_len=16, heldout_frac=0.0)
-    assert all(len(c) <= 16 and any(m) for c, m in zip(data.train, data.train_masks))
-    assert "".join(answer_text(tokenizer, data)) == " B C A A C Emily bear"
+def test_build_person_data_one_sequence_per_answer(tokenizer):
+    data, items = build_person_data(tokenizer, SURVEY, "p", heldout_frac=0.0)
+    assert items == []
+    assert answer_text(tokenizer, data) == [" B", " C", " A", " A", " C", " Emily", " bear"]
+    bos = [tokenizer.bos_token_id]
+    examples = [ex for b in parse_survey(SURVEY)[0] for ex in b.examples]
+    for seq, mask, ex in zip(data.train, data.train_masks, examples):
+        p = tokenizer(ex.prompt, add_special_tokens=False)["input_ids"]
+        a = tokenizer(ex.answer, add_special_tokens=False)["input_ids"]
+        assert seq == bos + p + a and mask == [0] * (1 + len(p)) + [1] * len(a)  # as encoded in evaluation
+    texts = [tokenizer.decode(seq) for seq in data.train]
+    assert not any("Intro to the section" in t or "[No Answer Provided]" in t for t in texts)
+    assert "Is talkative" not in texts[2] and "Is curious" in texts[2]  # matrix: one row per sequence
 
 
 def test_heldout_items_are_removed_from_training_and_shared_across_people(tokenizer):
@@ -94,30 +98,30 @@ def test_heldout_items_are_removed_from_training_and_shared_across_people(tokeni
     seed = next(s for s in range(1000)
                 if [is_heldout(it, 0.5, s) for b in parse_survey(SURVEY)[0] for it in b.items]
                 == [False, True, False, True])
-    data, items = build_person_data(tokenizer, SURVEY, "p", 10_000, 0.5, seed)
-    data2, items2 = build_person_data(tokenizer, other, "q", 10_000, 0.5, seed)
+    data, items = build_person_data(tokenizer, SURVEY, "p", 0.5, seed)
+    data2, items2 = build_person_data(tokenizer, other, "q", 0.5, seed)
     assert [it.answer for it in items] == [" C", " Emily"] and [it.answer for it in items2] == [" C", " Ann"]
     assert [it.prompt for it in items] == [it.prompt for it in items2]
-    text = tokenizer.decode(data.train[0])
+    text = "".join(tokenizer.decode(seq) for seq in data.train)
     assert "Is talkative" not in text and "third daughter" not in text and "Is curious" in text
-    assert answer_text(tokenizer, data) == [" B A A C bear"]
+    assert answer_text(tokenizer, data) == [" B", " A", " A", " C", " bear"]
     all_prompts = [it.prompt for b in parse_survey(SURVEY)[0] for it in b.items]
     assert question_prompts(SURVEY, 0.5, seed) == [p for p in all_prompts if p not in {it.prompt for it in items}]
 
 
-def test_build_person_data_predicting_positions_precede_answers(tokenizer):
-    answer, _ = build_person_data(tokenizer, SURVEY, "p", 10_000)
-    pred, _ = build_person_data(tokenizer, SURVEY, "p", 10_000, stat_positions="predicting")
-    assert answer.train == pred.train and len(pred.train) == 1
-    a, p = answer.train_masks[0], pred.train_masks[0]
-    assert p[:-1] == a[1:] and p[-1] == 0 and sum(p) == sum(a)
-    assert answer.fingerprint() != pred.fingerprint()  # separate stats caches
+def test_build_person_data_choice_questions_only(tokenizer):
+    data, items = build_person_data(tokenizer, SURVEY, "p", 0.0, questions="choice")
+    assert answer_text(tokenizer, data) == [" B", " C", " A", " A", " C"]
+    held, held_items = build_person_data(tokenizer, SURVEY, "p", 1.0, questions="choice")
+    assert [it.answer for it in held_items] == [" B", " C", " A"]  # no text entry
+    assert answer_text(tokenizer, held) == [" A", " C"]  # multiple choice is never held out
+    assert question_prompts(SURVEY, 0.0, questions="choice") == [it.prompt for it in held_items]
     with pytest.raises(ValueError):
-        build_person_data(tokenizer, SURVEY, "p", stat_positions="next")
+        build_person_data(tokenizer, SURVEY, "p", questions="text")
 
 
 def test_fingerprint_depends_on_masks(tokenizer):
-    data, _ = build_person_data(tokenizer, SURVEY, "p", 10_000, 0.0)
+    data, _ = build_person_data(tokenizer, SURVEY, "p", 0.0)
     fp = data.fingerprint()
     data.train_masks[0][0] ^= 1
     assert data.fingerprint() != fp

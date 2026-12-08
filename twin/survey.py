@@ -1,8 +1,10 @@
-"""Twin-2K-500 survey text -> answer-masked training chunks + held-out question items.
+"""Twin-2K-500 survey text -> one (question, answer) sequence per answer + held-out question items.
 
-Input: one person's `wave1_3_persona_text`, a sequence of blank-line-separated blocks, e.g.
-Choice options are relabelled with letters, and a choice answer is its letter ("Answer: A").
-Free-text answers are kept verbatim. Blocks without a "Question Type:" line (instructions) are context."""
+Input: one person's `wave1_3_persona_text`, a sequence of blank-line-separated blocks.
+Each answer becomes its own sequence: the question alone (no other questions or answers in context), then the
+answer. Choice options are relabelled with letters, and a choice answer is its letter ("Answer: A").
+Free-text answers are kept verbatim. Blocks without a "Question Type:" line (instructions) and blocks that fail
+to parse are dropped."""
 
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ from dataclasses import dataclass, field
 from .data import AuthorData
 
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+QUESTION_TYPES = {"all": None, "choice": ("Single Choice", "Multiple Choice", "Matrix")}
 NO_ANSWER = "[No Answer Provided]"
 _CHOICE_OPT = re.compile(r"^  (-?\d+) - (.*)$")
 _MATRIX_OPT = re.compile(r"^  (-?\d+) = (.*)$")
@@ -28,12 +31,19 @@ class Item:
     options: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class Example:
+    """One training sequence: prompt + answer; only the answer tokens count toward activation stats."""
+    prompt: str
+    answer: str
+    item: int = -1  # index into the block's `items` (-1: not evaluated, never held out)
+
+
 @dataclass
 class Block:
-    # (text, is_answer, owner)
-    # owner indexes `items` (-1: shared by the block); holding out an item removes exactly its own text.
-    segments: list[tuple[str, bool, int]]
+    examples: list[Example] = field(default_factory=list)
     items: list[Item] = field(default_factory=list)  # evaluation items
+    qtype: str | None = None  # None: context (no "Question Type:" line, or unparseable)
 
 
 class ParseError(ValueError):
@@ -67,7 +77,7 @@ def parse_block(text: str) -> Block:
     lines = text.split("\n")
     qt = next((i for i, line in enumerate(lines) if line.startswith("Question Type: ")), None)
     if qt is None:
-        return Block([(text, False, -1)])
+        return Block()
     head, qtype, rest = "\n".join(lines[:qt + 1]), lines[qt][len("Question Type: "):], lines[qt + 1:]
 
     if qtype == "Single Choice":
@@ -76,23 +86,22 @@ def parse_block(text: str) -> Block:
             raise ParseError("expected exactly one answer line after options")
         prompt = "\n".join([head, *opt_lines, "Answer:"])
         letter = " " + _letter(rest[n], codes)
-        return Block([(prompt, False, 0), (letter, True, 0)],
-                     [Item(prompt, letter, tuple(" " + c for c in codes.values()))])
+        return Block([Example(prompt, letter, 0)],
+                     [Item(prompt, letter, tuple(" " + c for c in codes.values()))], qtype)
 
     if qtype == "Multiple Choice":
         codes, opt_lines, n = _options(rest, _CHOICE_OPT)
         if len(rest) == n:
             raise ParseError("no answer")
-        segments = [("\n".join([head, *opt_lines]), False, -1)]
-        for line in rest[n:]:
-            segments += [("\nAnswer:", False, -1), (" " + _letter(line, codes), True, -1)]
-        return Block(segments)
+        prompt = "\n".join([head, *opt_lines, "Answer:"])
+        # one sequence per selected option; not evaluated
+        return Block([Example(prompt, " " + _letter(line, codes)) for line in rest[n:]], qtype=qtype)
 
     if qtype == "Matrix":
         codes, opt_lines, n = _options(rest, _MATRIX_OPT)
         question = "\n".join([head, *opt_lines])
         options = tuple(" " + c for c in codes.values())
-        segments, items, row = [(question, False, -1)], [], []
+        examples, items, row = [], [], []
         for line in rest[n:]:
             if not line.startswith("Answer:"):
                 row.append(line)
@@ -101,12 +110,11 @@ def parse_block(text: str) -> Block:
             if line == f"Answer: {NO_ANSWER}":
                 continue  # unanswered row (drop)
             letter = " " + _letter(line, codes)
-            segments += [("\n" + row_text + "\nAnswer:", False, len(items)),
-                         (letter, True, len(items))]
+            examples.append(Example(f"{question}\n{row_text}\nAnswer:", letter, len(items)))
             items.append(Item(f"{question}\n{row_text}\nAnswer:", letter, options))
         if row:
             raise ParseError("matrix row without answer")
-        return Block(segments, items)
+        return Block(examples, items, qtype)
 
     if qtype == "Text Entry":
         if not rest or not rest[0].startswith("Answer:"):
@@ -114,32 +122,31 @@ def parse_block(text: str) -> Block:
         answer = "\n".join([rest[0][len("Answer:"):], *rest[1:]]).rstrip()
         prompt = head + "\nAnswer:"
         if not answer.strip():
-            return Block([(prompt, False, -1)])
-        return Block([(prompt, False, 0), (answer, True, 0)], [Item(prompt, answer)])
+            return Block(qtype=qtype)
+        return Block([Example(prompt, answer, 0)], [Item(prompt, answer)], qtype)
 
     if qtype == "Text Entry (Form)":
-        # Answers count for activation stats, but Forms are not evaluated.
-        segments = [(head, False, -1)]
+        # One sequence per filled-in row (question + that row's label); not evaluated.
+        block = Block(qtype=qtype)
         for line in rest:
             m = _FORM_ROW.match(line)
             if not m:
                 raise ParseError(f"bad form row {line!r}")
-            segments.append(("\n" + m.group(1) + ":", False, -1))
             if m.group(2).strip():
-                segments.append((m.group(2).rstrip(), True, -1))
-        return Block(segments)
+                block.examples.append(Example(f"{head}\n{m.group(1)}:", m.group(2).rstrip()))
+        return block
 
     raise ParseError(f"unknown question type {qtype!r}")
 
 
 def parse_survey(text: str) -> tuple[list[Block], int]:
-    """Returns (blocks, n_unparsed). Note that a block that fails to parse is kept as unanswered context."""
+    """Returns (blocks, n_unparsed). A block that fails to parse is kept as an empty (dropped) block."""
     blocks, n_bad = [], 0
     for piece in re.split(r"\n\s*\n", text.strip()):
         try:
             blocks.append(parse_block(piece))
         except ParseError:
-            blocks.append(Block([(piece, False, -1)]))
+            blocks.append(Block())
             n_bad += 1
     return blocks, n_bad
 
@@ -149,57 +156,46 @@ def is_heldout(item: Item, frac: float, seed: int) -> bool:
     return int.from_bytes(h[:8], "big") / 2**64 < frac
 
 
-def question_prompts(text: str, heldout_frac: float = 0.1, seed: int = 0) -> list[str]:
+def _counts(block: Block, questions: str) -> bool:
+    """Whether the block's answers count (stats, evaluation, reference prompts) under `questions`."""
+    types = QUESTION_TYPES[questions]
+    return types is None or block.qtype in types
+
+
+def question_prompts(text: str, heldout_frac: float = 0.1, seed: int = 0, questions: str = "all") -> list[str]:
     """Question-only prompts (as evaluated, ending in "Answer:") of the survey's items that are not held out."""
     blocks, _ = parse_survey(text)
-    return [item.prompt for b in blocks for item in b.items if not is_heldout(item, heldout_frac, seed)]
+    return [item.prompt for b in blocks if _counts(b, questions)
+            for item in b.items if not is_heldout(item, heldout_frac, seed)]
 
 
 def _encode(tokenizer, texts: list[str]) -> list[list[int]]:
     return tokenizer(texts, add_special_tokens=False)["input_ids"] if texts else []
 
 
-def build_person_data(tokenizer, text: str, name: str, max_len: int = 512,
-                      heldout_frac: float = 0.1, seed: int = 0,
-                      stat_positions: str = "answer") -> tuple[AuthorData, list[Item]]:
-    """Survey minus held-out items -> one continuous text, tokenized segment by segment and cut into max_len 
-    chunks (chunks without answers are dropped).
+def build_person_data(tokenizer, text: str, name: str, heldout_frac: float = 0.1, seed: int = 0,
+                      questions: str = "all") -> tuple[AuthorData, list[Item]]:
+    """Survey minus held-out items -> one sequence per answer: [BOS] + question + answer, with only the answer
+    tokens in `train_masks`. Prompt and answer are tokenized separately, as in evaluation. Sequences are not
+    truncated (the longest Twin-2K question is ~560 tokens).
     Held-out items -> evaluation items (question-only prompts).
 
-    stat_positions: which tokens count toward activation stats (`train_masks`): "answer" (the answer tokens) or
-    "predicting" (the positions whose next token is an answer token, i.e. one earlier)."""
-    if stat_positions not in ("answer", "predicting"):
-        raise ValueError(stat_positions)
+    questions: which question types count (see QUESTION_TYPES); answers to other types are dropped and not
+    evaluated (held-out items are chosen the same way regardless, so the split does not depend on `questions`)."""
+    if questions not in QUESTION_TYPES:
+        raise ValueError(questions)
     blocks, _ = parse_survey(text)
-    items, train = [], []
+    items, examples = [], []
     for b in blocks:
+        if not _counts(b, questions):
+            continue
         held = {i for i, it in enumerate(b.items) if is_heldout(it, heldout_frac, seed)}
         items += [b.items[i] for i in sorted(held)]
-        kept = [(s, is_answer) for s, is_answer, owner in b.segments if owner not in held]
-        if kept:
-            train.append(kept)
-
-    # tokenizer should see natural spans; merge adjacent context segments.
-    segs: list[tuple[str, bool]] = []
-    for i, kept in enumerate(train):
-        for s, is_answer in ([("\n\n", False)] if i else []) + kept:
-            if segs and not is_answer and not segs[-1][1]:
-                segs[-1] = (segs[-1][0] + s, False)
-            else:
-                segs.append((s, is_answer))
-    ids, mask = [], []
-    for (_, is_answer), t in zip(segs, _encode(tokenizer, [s for s, _ in segs])):
-        ids += t
-        mask += [int(is_answer)] * len(t)
-
-    if stat_positions == "predicting":
-        mask = mask[1:] + [0]
+        examples += [ex for ex in b.examples if ex.item not in held]
 
     bos = [tokenizer.bos_token_id] if tokenizer.bos_token_id is not None else []
-    body = max_len - len(bos)
-    chunks, answer_masks = [], []
-    for i in range(0, len(ids), body):
-        if any(mask[i:i + body]):
-            chunks.append(bos + ids[i:i + body])
-            answer_masks.append([0] * len(bos) + mask[i:i + body])
-    return AuthorData(name, chunks, [], [name], answer_masks), items
+    prompts = _encode(tokenizer, [ex.prompt for ex in examples])
+    answers = _encode(tokenizer, [ex.answer for ex in examples])
+    seqs = [bos + p + a for p, a in zip(prompts, answers)]
+    masks = [[0] * (len(bos) + len(p)) + [1] * len(a) for p, a in zip(prompts, answers)]
+    return AuthorData(name, seqs, [], [name], masks), items
