@@ -2,14 +2,15 @@
 import argparse
 import dataclasses
 
-from twin.experiment import Config, run
+from twin.experiment import Config, load_bundle, run_targets
 from twin.models import load_model
 
 
 def main():
     d = Config()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--target", required=True, help="book ID (author--title) in --data-dir")
+    ap.add_argument("--target", nargs="+", default=[], help="book ID(s) (author--title) in --data-dir")
+    ap.add_argument("--all", action="store_true", help="every book in --data-dir as a target, in one process")
     ap.add_argument("--model", default=d.model)
     ap.add_argument("--data-dir", default=d.data_dir, help="bundle prepared by twin.memoir_prep")
     ap.add_argument("--contrast", default=d.contrast, help="'others' or path to another prepared bundle")
@@ -32,9 +33,14 @@ def main():
     p_file = args.pop("prompts_file")
     if p_file:
         args["gen_prompts"] = [line.strip() for line in open(p_file) if line.strip()]
+    all_books, targets = args.pop("all"), args.pop("target")
     cfg = Config(**{k: v for k, v in args.items() if k in {f.name for f in dataclasses.fields(Config)}})
+    books, _ = load_bundle(cfg.data_dir, cfg)
+    targets = sorted(books) if all_books else targets
+    assert targets, "--target or --all is required"
     model, tok = load_model(cfg.model, cfg.device, cfg.dtype, cfg.device_map)
-    print("run dir:", run(cfg, model, tok))
+    for run_dir in run_targets(cfg, model, tok, targets):
+        print("run dir:", run_dir)
 
 
 if __name__ == "__main__":

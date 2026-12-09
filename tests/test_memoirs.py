@@ -104,3 +104,48 @@ def test_run_on_memoir_bundle(llama, tokenizer, tmp_path):
 
     with pytest.raises(ValueError, match="tokenized for"):
         run(Config(**{**cfg.__dict__, "model": str(tmp_path)}), llama, tokenizer)
+
+
+def test_run_targets_matches_single_runs_and_scores_baseline_once(llama, tokenizer, tmp_path, monkeypatch):
+    import twin.experiment as ex
+
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    _bundle(tmp_path / "memoirs", ["a--one", "b--two", "c--three"], checkpoint=str(model_dir), revision="local")
+    cfg = ex.Config(model=str(model_dir), data_dir=str(tmp_path / "memoirs"), batch_size=2, rho=[0.1],
+                    alpha=[0.05, 0.1], beta=[0.1], gen_prompts=["alpha beta"], gen_max_new_tokens=3,
+                    run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
+    tags = []
+    evaluate_authors = ex.evaluate_authors
+    monkeypatch.setattr(ex, "evaluate_authors", lambda *a, tag="", **k: tags.append(tag) or evaluate_authors(*a, tag=tag, **k))
+    many = ex.run_targets(cfg, llama, tokenizer, ["a--one", "c--three"])
+    assert tags.count(":base") == 1 and tags.count(":recheck") == 1
+    for i, (run_dir, target) in enumerate(zip(many, ["a--one", "c--three"])):
+        events = [json.loads(line) for line in (run_dir / "events.jsonl").read_text().splitlines()]
+        kinds = {e["event"]: e for e in events}
+        assert kinds["baseline"]["reused"] == (i > 0)
+        assert kinds["weights_check"]["n_layers_changed"] == 0
+        assert ("revert_check" in kinds) == (i == 1)  # re-evaluated after the last target only
+        if i == 0:
+            check = kinds["contrast_check"]
+            assert check["counts_equal"] and check["max_rel_diff_mean"] < 1e-10
+        single = ex.run(ex.Config(**{**cfg.__dict__, "target": target}), llama, tokenizer)
+        assert (json.loads((run_dir / "results.json").read_text())
+                == json.loads((single / "results.json").read_text()))
+        assert (json.loads((run_dir / "generations.json").read_text())
+                == json.loads((single / "generations.json").read_text()))
+
+
+def test_weights_checksum_detects_an_unreverted_edit(llama):
+    from twin.models import get_linear_layers, weights_checksum
+
+    layers = get_linear_layers(llama)
+    before = weights_checksum(layers)
+    name = next(iter(layers))
+    w = layers[name].weight.data.view(-1)
+    old = w[7].clone()
+    w[7] = torch.nextafter(old, torch.tensor(float("inf")))
+    after = weights_checksum(layers)
+    assert [n for n in layers if after[n] != before[n]] == [name]
+    w[7] = old
+    assert weights_checksum(layers) == before

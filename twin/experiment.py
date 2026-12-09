@@ -24,7 +24,7 @@ import torch
 from .data import AuthorData, load_corpus, load_memoirs, make_batches, n_batches
 from .evaluate import compare, compare_acc, evaluate_authors, evaluate_items, generate
 from .importance import ActivationStats, StatsPool, collect_activation_stats, combine_stats
-from .models import DEFAULT_EXCLUDE, get_linear_layers, model_revision, release_memory
+from .models import DEFAULT_EXCLUDE, get_linear_layers, model_revision, release_memory, weights_checksum
 from .monitor import RunLogger
 from .steering import apply_edit, compute_masks, random_masks_like
 from .survey import build_person_data, question_prompts
@@ -111,72 +111,126 @@ def _summary_sha256(path: str) -> str:
     return hashlib.sha256((Path(path) / "summary.json").read_bytes()).hexdigest()
 
 
+@dataclass
+class Baseline:
+    """The unedited model's evaluation, shared by every target of a run."""
+    nll: dict
+    acc: dict
+    gens: dict  # {"base": [...]}, if there are any gens (prompts)
+    target: str
+
+
 def run(cfg: Config, model, tokenizer, books: dict[str, AuthorData] | None = None) -> Path:
-    """Memoirs: stats on every train chunk (in the context of the previous chunk); NLL on every test chunk."""
-    torch.manual_seed(cfg.seed)
+    return run_targets(cfg, model, tokenizer, [cfg.target], books)[0]
+
+
+def run_targets(cfg: Config, model, tokenizer, targets: list[str],
+                books: dict[str, AuthorData] | None = None) -> list[Path]:
+    """Memoirs: stats on every train chunk (in the context of the previous chunk); NLL on every test chunk.
+    With several targets in one process, the bundle is loaded, stats are collected (or read from the cache) for all
+    targets, and the unedited model is evaluated once.
+    With contrast="others", each target's contrast is the pool of all books' stats with the target left out."""
     summary = None
     if books is None:
         books, summary = load_bundle(cfg.data_dir, cfg)
-    assert cfg.target in books, f"target {cfg.target!r} not in {sorted(books)}"
-    logger = RunLogger(cfg.run_root, _slug(cfg.target), asdict(cfg))
+    missing = [target for target in targets if target not in books]
+    assert targets and not missing, f"targets not in {cfg.data_dir}: {missing[:5]}"
     pad_id = tokenizer.pad_token_id
     layers = get_linear_layers(model, cfg.include, cfg.exclude)
-    logger.log("layers", n_layers=len(layers),
-               n_params_steerable=sum(module.weight.numel() for module in layers.values()),
-               n_params_total=sum(param.numel() for param in model.parameters()))
-
-    # STEP: Data (fingerprints of every file used: summary.json, and each book's draft / tokens / chunks)
-    if summary is not None:
-        logger.save_json("data.json", {"data_dir": cfg.data_dir, "summary_sha256": _summary_sha256(cfg.data_dir),
-                                       **summary})
-    for name, book in books.items():
-        logger.log("author_data", quiet=True, author=name, n_train_chunks=len(book.train),
-                   n_train_tokens=book.n_train_tokens, n_heldout_chunks=len(book.heldout),
-                   n_heldout_tokens=sum(map(sum, book.heldout_masks or [])))
+    n_params_steerable = sum(module.weight.numel() for module in layers.values())
+    n_params_total = sum(param.numel() for param in model.parameters())
     heldout = {name: book.heldout for name, book in books.items() if book.heldout}
     heldout_masks = {name: books[name].heldout_masks for name in heldout}
-    assert cfg.target in heldout, "target has no held-out chunks"
-    logger.log("data", n_books=len(books), n_heldout_tokens_target=sum(map(sum, heldout_masks[cfg.target])))
-
-    # STEP: Collect Activations
-    pos = get_stats(model, layers, books[cfg.target], cfg, logger, pad_id, cfg.target)
-    if cfg.contrast == "others":
-        others = [name for name in books if name != cfg.target]
-        assert others, "need at least one other book for contrast='others'"
-        neg = combine_stats((get_stats(model, layers, books[name], cfg, logger, pad_id, name)
-                             for name in others), cfg.pool)
-    else:
+    stats: dict[str, ActivationStats] = {}
+    pool: StatsPool | None = None
+    contrast: ActivationStats | None = None
+    baseline: Baseline | None = None
+    if cfg.contrast != "others":
         contrast_books, contrast_summary = load_bundle(cfg.contrast, cfg)
-        logger.save_json("contrast_data.json", {"data_dir": cfg.contrast,
-                                                "summary_sha256": _summary_sha256(cfg.contrast),
-                                                **contrast_summary})
         contrast_data = AuthorData("contrast", [s for b in contrast_books.values() for s in b.train], [],
-                                   sorted(contrast_books),
-                                   [m for b in contrast_books.values() for m in b.train_masks])
-        neg = get_stats(model, layers, contrast_data, cfg, logger, pad_id,
-                        "contrast_" + Path(cfg.contrast).name)
-    logger.log("contrast", pos_tokens=pos.n_tokens, neg_tokens=neg.n_tokens, mode=cfg.contrast,
-               pool=cfg.pool)
+                                   sorted(contrast_books), [m for b in contrast_books.values() for m in b.train_masks])
 
-    # STEP: Baseline, Modify + Evaluate, Restore
     def evaluate(tag, names=None):
         sets = heldout if names is None else {name: heldout[name] for name in names}
         return evaluate_authors(model, sets, cfg.eval_batch_size, pad_id, tag=tag, masks=heldout_masks), {}
 
-    sweep(cfg, logger, model, tokenizer, layers, pos, neg, evaluate)
-    return logger.dir
+    run_dirs = []
+    for i, target in enumerate(targets):
+        tcfg = replace(cfg, target=target)
+        torch.manual_seed(cfg.seed)
+        assert target in heldout, f"{target} has no held-out chunks"
+        logger = RunLogger(cfg.run_root, _slug(target), asdict(tcfg))
+        logger.log("layers", n_layers=len(layers), n_params_steerable=n_params_steerable,
+                   n_params_total=n_params_total)
+
+        # STEP: Data (fingerprints of every file used: summary.json, and each book's draft / tokens / chunks)
+        if summary is not None:
+            logger.save_json("data.json", {"data_dir": cfg.data_dir,
+                                           "summary_sha256": _summary_sha256(cfg.data_dir), **summary})
+        for name, book in books.items():
+            logger.log("author_data", quiet=True, author=name, n_train_chunks=len(book.train),
+                       n_train_tokens=book.n_train_tokens, n_heldout_chunks=len(book.heldout),
+                       n_heldout_tokens=sum(map(sum, book.heldout_masks or [])))
+        logger.log("data", n_books=len(books), n_heldout_tokens_target=sum(map(sum, heldout_masks[target])),
+                   target_index=i, n_targets=len(targets))
+
+        # STEP: Collect Activations (once per book, then held in memory)
+        def book_stats(name):
+            if name not in stats:
+                stats[name] = get_stats(model, layers, books[name], tcfg, logger, pad_id, name)
+            return stats[name]
+
+        pos = book_stats(target)
+        if cfg.contrast == "others":
+            assert len(books) > 1, "need at least one other book for contrast='others'"
+            first = pool is None
+            if first:
+                pool = StatsPool((book_stats(name) for name in books), cfg.pool)
+            neg = pool.without(pos)
+            if first:  # Sanity Check (once): leave-one-out vs. direct combination.
+                logger.log("contrast_check", **_stats_rel_diff(
+                    neg, combine_stats((book_stats(name) for name in books if name != target), cfg.pool)))
+        else:
+            logger.save_json("contrast_data.json", {"data_dir": cfg.contrast,
+                                                    "summary_sha256": _summary_sha256(cfg.contrast),
+                                                    **contrast_summary})
+            if contrast is None:
+                contrast = get_stats(model, layers, contrast_data, tcfg, logger, pad_id,
+                                     "contrast_" + Path(cfg.contrast).name)
+            neg = contrast
+        logger.log("contrast", pos_tokens=pos.n_tokens, neg_tokens=neg.n_tokens, mode=cfg.contrast,
+                   pool=cfg.pool)
+
+        # STEP: Baseline (once), Modify + Evaluate, Restore
+        if baseline is None:
+            nll, acc = evaluate(":base")
+            gens = {"base": generate(model, tokenizer, cfg.gen_prompts, cfg.gen_max_new_tokens)} \
+                if cfg.gen_prompts else {}
+            baseline = Baseline(nll, acc, gens, target)
+            release_memory()
+        sweep(tcfg, logger, model, tokenizer, layers, pos, neg, evaluate, baseline=baseline,
+              recheck=i == len(targets) - 1)
+        run_dirs.append(logger.dir)
+    return run_dirs
 
 
 def sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: ActivationStats,
-          neg: ActivationStats, evaluate, ref: ActivationStats | None = None) -> list[dict]:
-    baseline, base_acc = evaluate(":base")
-    release_memory()
-    logger.log("baseline", **{f"nll/{author}": nll.mean for author, nll in baseline.items()})
+          neg: ActivationStats, evaluate, ref: ActivationStats | None = None, baseline: Baseline | None = None,
+          recheck: bool = True) -> list[dict]:
+    """Edit + Evaluate + Revert.
+    `baseline`: the unedited model's evaluation, if already computed."""
+    checksum = weights_checksum(layers)
+    if baseline is None:
+        nll, acc = evaluate(":base")
+        gens = {"base": generate(model, tokenizer, cfg.gen_prompts, cfg.gen_max_new_tokens)} \
+            if cfg.gen_prompts else {}
+        baseline = Baseline(nll, acc, gens, cfg.target)
+        release_memory()
+    reused = baseline.target != cfg.target
+    baseline, base_acc, gens = baseline.nll, baseline.acc, dict(baseline.gens)
+    logger.log("baseline", reused=reused, **{f"nll/{author}": nll.mean for author, nll in baseline.items()})
     np.savez(logger.dir / "nll_base.npz", **{author: nll.per_chunk for author, nll in baseline.items()})
-    gens = {}
     do_generate = bool(cfg.gen_prompts)
-    if do_generate:
-        gens["base"] = generate(model, tokenizer, cfg.gen_prompts, cfg.gen_max_new_tokens)
 
     results = []
     for rho in cfg.rho:
@@ -225,13 +279,18 @@ def sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: Activat
         del masks, random_masks  # before the next rho's masks are built
 
     # STEP: Sanity Check (Restore)
-    target = cfg.target
-    recheck, _ = evaluate(":recheck")
-    drifts = {name: abs(recheck[name].mean - baseline[name].mean) for name in baseline}
-    drift = max(drifts.values())
-    logger.log("revert_check", nll_drift=drifts[target], max_nll_drift=drift)
-    if drift > 1e-4:
-        logger.log("WARNING_revert_mismatch", drift=drift)
+    changed = [name for name, value in weights_checksum(layers).items() if value != checksum[name]]
+    logger.log("weights_check", n_layers_changed=len(changed), changed=changed[:5])
+    if changed:
+        logger.log("WARNING_weights_not_restored", n_layers_changed=len(changed))
+    if recheck:
+        target = cfg.target
+        rechecked, _ = evaluate(":recheck")
+        drifts = {name: abs(rechecked[name].mean - baseline[name].mean) for name in baseline}
+        drift = max(drifts.values())
+        logger.log("revert_check", nll_drift=drifts[target], max_nll_drift=drift)
+        if drift > 1e-4:
+            logger.log("WARNING_revert_mismatch", drift=drift)
 
     if gens:
         logger.save_json("generations.json", {"prompts": cfg.gen_prompts, "outputs": gens})

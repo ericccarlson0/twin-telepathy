@@ -32,6 +32,12 @@ def parse_dtype(name: str) -> torch.dtype:
             "bf16": torch.bfloat16, "float16": torch.float16, "fp16": torch.float16}[name]
 
 
+def weights_checksum(layers: dict[str, nn.Module]) -> dict[str, int]:
+    ints = {1: torch.int8, 2: torch.int16, 4: torch.int32, 8: torch.int64}
+    return {name: int(m.weight.detach().view(ints[m.weight.element_size()]).sum(dtype=torch.int64))
+            for name, m in layers.items()}
+
+
 def release_memory() -> None:
     """Return cached, unused memory to the system.
     PyTorch CUDA / MPS allocators keep freed blocks for reuse; the reserved memory only expands with each step."""
