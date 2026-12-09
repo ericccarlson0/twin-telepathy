@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import re
 from collections.abc import Iterable
 from pathlib import Path
@@ -29,6 +30,16 @@ def pick_device(pref: str | None = None) -> torch.device:
 def parse_dtype(name: str) -> torch.dtype:
     return {"float32": torch.float32, "fp32": torch.float32, "bfloat16": torch.bfloat16,
             "bf16": torch.bfloat16, "float16": torch.float16, "fp16": torch.float16}[name]
+
+
+def release_memory() -> None:
+    """Return cached, unused memory to the system.
+    PyTorch CUDA / MPS allocators keep freed blocks for reuse; the reserved memory only expands with each step."""
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    if torch.backends.mps.is_available():
+        torch.mps.empty_cache()
 
 
 def load_model(name: str, device: str | None = None, dtype: str = "float32",

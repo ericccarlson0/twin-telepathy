@@ -24,7 +24,7 @@ import torch
 from .data import AuthorData, load_corpus, load_memoirs, make_batches, n_batches
 from .evaluate import compare, compare_acc, evaluate_authors, evaluate_items, generate
 from .importance import ActivationStats, StatsPool, collect_activation_stats, combine_stats
-from .models import DEFAULT_EXCLUDE, get_linear_layers, model_revision
+from .models import DEFAULT_EXCLUDE, get_linear_layers, model_revision, release_memory
 from .monitor import RunLogger
 from .steering import apply_edit, compute_masks, random_masks_like
 from .survey import build_person_data, question_prompts
@@ -88,6 +88,7 @@ def get_stats(model, layers, data: AuthorData, cfg: Config, logger: RunLogger, p
     stats = collect_activation_stats(
         model, layers, make_batches(data.train, cfg.batch_size, pad_id, data.train_masks),
         desc=f"stats:{cache_tag}", total=n_batches(data.train, cfg.batch_size))
+    release_memory()
     stats.save(path)
     meta.update(corpus=cache_tag, n_chunks=len(data.train),
                 n_tokens=stats.n_tokens, n_layers=len(meta.pop("layers")))
@@ -169,6 +170,7 @@ def run(cfg: Config, model, tokenizer, books: dict[str, AuthorData] | None = Non
 def sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: ActivationStats,
           neg: ActivationStats, evaluate, ref: ActivationStats | None = None) -> list[dict]:
     baseline, base_acc = evaluate(":base")
+    release_memory()
     logger.log("baseline", **{f"nll/{author}": nll.mean for author, nll in baseline.items()})
     np.savez(logger.dir / "nll_base.npz", **{author: nll.per_chunk for author, nll in baseline.items()})
     gens = {}
@@ -183,6 +185,7 @@ def sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: Activat
         logger.log("masks", rho=rho, n_amp=sum(diag["n_amp"] for diag in mask_diags),
                    n_sup=sum(diag["n_sup"] for diag in mask_diags))
         random_masks = random_masks_like(layers, masks, cfg.seed) if cfg.random_control else None
+        release_memory()
         for alpha, beta in itertools.product(cfg.alpha, cfg.beta):
             tag = f"rho{rho:g}_a{alpha:g}_b{beta:g}"
             variants = [("contrastive", masks)] + ([("random", random_masks)] if random_masks else [])
@@ -216,7 +219,10 @@ def sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: Activat
                             edit_rec.save_delta(logger.dir / f"delta_{tag}.pt")
                 finally:
                     edit_rec.revert()
+                    del edit_rec
+                    release_memory()
             logger.save_json("results.json", results)  # incremental: safe to inspect mid-run
+        del masks, random_masks  # before the next rho's masks are built
 
     # STEP: Sanity Check (Restore)
     target = cfg.target
@@ -360,6 +366,7 @@ def run_survey_targets(cfg: SurveyConfig, model, tokenizer, targets: list[str],
                               for prompt in question_prompts(corpus[name][0][1], cfg.heldout_frac, cfg.seed,
                                                                 cfg.questions)})
             ref = collect_ref_stats(model, tokenizer, layers, prompts, cfg.eval_batch_size, pad_id)
+            release_memory()
             logger.log("ref_stats", n_prompts=len(prompts), n_tokens=ref.n_tokens)
 
         sweep(tcfg, logger, model, tokenizer, layers, pos, neg, evaluate, ref)
