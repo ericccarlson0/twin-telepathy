@@ -149,3 +149,32 @@ def test_weights_checksum_detects_an_unreverted_edit(llama):
     assert [n for n in layers if after[n] != before[n]] == [name]
     w[7] = old
     assert weights_checksum(layers) == before
+
+
+def test_answer_targets_answers_once_unedited_and_per_edit(llama, tokenizer, tmp_path):
+    import twin.experiment as ex
+    from twin.evaluate import chat_answers
+
+    class ChatTokenizer(type(tokenizer)):
+        def apply_chat_template(self, messages, add_generation_prompt, enable_thinking, return_dict):
+            return self(f"<u>{messages[0]['content']}<a>")["input_ids"]
+
+    chat = ChatTokenizer()
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    _bundle(tmp_path / "memoirs", ["a--one", "b--two", "c--three"], checkpoint=str(model_dir), revision="local")
+    questions = ["Who?", "Why did you leave home?"]
+    cfg = ex.AnswerConfig(model=str(model_dir), data_dir=str(tmp_path / "memoirs"), batch_size=2, rho=[0.1],
+                          alpha=[0.1], beta=[0.1], questions=questions, max_new_tokens=4, n_samples=2,
+                          do_sample=True, run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
+    run_dirs = ex.answer_targets(cfg, llama, chat, ["a--one", "c--three"])
+    for i, run_dir in enumerate(run_dirs):
+        events = [json.loads(line) for line in (run_dir / "events.jsonl").read_text().splitlines()]
+        answered = [e["condition"] for e in events if e["event"] == "answered"]
+        assert answered == (["base"] if i == 0 else []) + ["rho0.1_a0.1_b0.1_contrastive"]
+        assert next(e for e in events if e["event"] == "weights_check")["n_layers_changed"] == 0
+        saved = json.loads((run_dir / "answers.json").read_text())
+        assert saved["questions"] == questions and len(saved["answers"]) == 2
+        assert all(len(a) == 2 and len(a[0]) == 2 for a in saved["answers"].values())
+    batched, _ = chat_answers(llama, chat, questions, max_new_tokens=4)  # left padding changes nothing
+    assert batched == [chat_answers(llama, chat, [q], max_new_tokens=4)[0][0] for q in questions]

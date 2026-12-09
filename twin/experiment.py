@@ -22,7 +22,7 @@ import numpy as np
 import torch
 
 from .data import AuthorData, load_corpus, load_memoirs, make_batches, n_batches
-from .evaluate import compare, compare_acc, evaluate_authors, evaluate_items, generate
+from .evaluate import chat_answers, compare, compare_acc, evaluate_authors, evaluate_items, generate
 from .importance import ActivationStats, StatsPool, collect_activation_stats, combine_stats
 from .models import DEFAULT_EXCLUDE, get_linear_layers, model_revision, release_memory, weights_checksum
 from .monitor import RunLogger
@@ -298,6 +298,75 @@ def sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: Activat
     logger.log("done", run_dir=str(logger.dir))
     logger.close()
     return results
+
+
+@dataclass
+class AnswerConfig(Config):
+    questions: list[str] = field(default_factory=list)
+    n_samples: int = 1  # answers per question
+    do_sample: bool = False
+    max_new_tokens: int = 512
+    random_control: bool = False  # not used: no random-mask answers
+
+
+def answer_targets(cfg: AnswerConfig, model, tokenizer, targets: list[str]) -> list[Path]:
+    """Answers to cfg.questions from the unedited model (once) and from each target's edit; no evaluation.
+    One run dir per target, with answers.json."""
+    assert cfg.contrast == "others" and cfg.questions
+    books, summary = load_bundle(cfg.data_dir, cfg)
+    missing = [target for target in targets if target not in books]
+    assert targets and not missing, f"targets not in {cfg.data_dir}: {missing[:5]}"
+    layers = get_linear_layers(model, cfg.include, cfg.exclude)
+    stats: dict[str, ActivationStats] = {}
+    pool: StatsPool | None = None
+    base = None
+
+    def answer(logger, condition):
+        answers, n_truncated = chat_answers(model, tokenizer, cfg.questions, cfg.n_samples, cfg.max_new_tokens,
+                                            cfg.do_sample, cfg.seed)
+        release_memory()
+        logger.log("answered", condition=condition, n_truncated=n_truncated)
+        return answers
+
+    run_dirs = []
+    for target in targets:
+        tcfg = replace(cfg, target=target)
+        logger = RunLogger(cfg.run_root, _slug(f"answers_{target}"), asdict(tcfg))
+        logger.save_json("data.json", {"data_dir": cfg.data_dir, "summary_sha256": _summary_sha256(cfg.data_dir),
+                                       **summary})
+        for name in books:
+            if name not in stats:
+                stats[name] = get_stats(model, layers, books[name], tcfg, logger, tokenizer.pad_token_id, name)
+        if pool is None:
+            pool = StatsPool(stats.values(), cfg.pool)
+        pos = stats[target]
+        neg = pool.without(pos)
+        checksum = weights_checksum(layers)
+        if base is None:
+            base = answer(logger, "base")
+        answers = {"base": base}
+        for rho in cfg.rho:
+            masks, _ = compute_masks(layers, pos, neg, rho, None, cfg.standardize)
+            release_memory()
+            for alpha, beta in itertools.product(cfg.alpha, cfg.beta):
+                condition = f"rho{rho:g}_a{alpha:g}_b{beta:g}_contrastive"
+                edit_rec = apply_edit(layers, masks, alpha, beta)
+                try:
+                    answers[condition] = answer(logger, condition)
+                finally:
+                    edit_rec.revert()
+                    del edit_rec
+                    release_memory()
+            del masks
+        changed = [name for name, value in weights_checksum(layers).items() if value != checksum[name]]
+        logger.log("weights_check", n_layers_changed=len(changed), changed=changed[:5])
+        if changed:
+            logger.log("WARNING_weights_not_restored", n_layers_changed=len(changed))
+        logger.save_json("answers.json", {"questions": cfg.questions, "answers": answers})
+        logger.log("done", run_dir=str(logger.dir))
+        logger.close()
+        run_dirs.append(logger.dir)
+    return run_dirs
 
 
 @dataclass
