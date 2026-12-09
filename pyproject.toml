@@ -12,14 +12,14 @@ dependencies = [
     "pyarrow>=26.0.1",
 ]
 
-[project.optional-dependencies]
-# Optimized linear-attention kernels for e.g., Qwen3.5 / Qwen3.6 (CUDA only).
-# Without, transformers falls back to a much slower PyTorch path.
-# uv sync --extra cuda
-cuda = [
-    "flash-linear-attention[cuda]>=0.6.0; sys_platform == 'linux'",
-    "causal-conv1d==1.7.0; sys_platform == 'linux'",
-]
+# Optimized linear-attention kernels for e.g., Qwen3.5 / Qwen3.6 (CUDA only); not needed for Qwen3 (standard attention).
+# Without, transformers falls back to a much slower PyTorch path. To use a linear-attention model, uncomment this
+# block and the two causal-conv1d blocks at the end, then `uv lock` and `uv sync --extra cuda`.
+# [project.optional-dependencies]
+# cuda = [
+#     "flash-linear-attention[cuda]>=0.6.0; sys_platform == 'linux'",
+#     "causal-conv1d==1.7.0; sys_platform == 'linux'",
+# ]
 
 [dependency-groups]
 dev = ["pytest>=8"]
@@ -36,13 +36,13 @@ testpaths = ["tests"]
 pythonpath = [".", "tests"]
 markers = ["slow: needs network / downloads a real (tiny) HF model"]
 
-# causal-conv1d ships only an sdist whose setup.py imports torch:
+# causal-conv1d (cuda extra, commented out above) ships only an sdist whose setup.py imports torch:
 # - static metadata, so `uv lock` works without building it (e.g. on macOS)
-[[tool.uv.dependency-metadata]]
-name = "causal-conv1d"
-version = "1.7.0"
-requires-dist = ["torch", "packaging", "ninja"]
+# [[tool.uv.dependency-metadata]]
+# name = "causal-conv1d"
+# version = "1.7.0"
+# requires-dist = ["torch", "packaging", "ninja"]
 
 # - build against the same torch as the runtime (setup.py picks a prebuilt wheel by torch version)
-[tool.uv.extra-build-dependencies]
-causal-conv1d = [{ requirement = "torch", match-runtime = true }]
+# [tool.uv.extra-build-dependencies]
+# causal-conv1d = [{ requirement = "torch", match-runtime = true }]

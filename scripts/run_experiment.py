@@ -35,10 +35,10 @@ def main():
         args["gen_prompts"] = [line.strip() for line in open(p_file) if line.strip()]
     all_books, targets = args.pop("all"), args.pop("target")
     cfg = Config(**{k: v for k, v in args.items() if k in {f.name for f in dataclasses.fields(Config)}})
-    books, _ = load_bundle(cfg.data_dir, cfg)
-    targets = sorted(books) if all_books else targets
-    assert targets, "--target or --all is required"
+    assert targets or all_books, "--target or --all is required"
     model, tok = load_model(cfg.model, cfg.device, cfg.dtype, cfg.device_map)
+    if all_books:
+        targets = sorted(load_bundle(cfg.data_dir, cfg)[0])
     for run_dir in run_targets(cfg, model, tok, targets):
         print("run dir:", run_dir)
 
