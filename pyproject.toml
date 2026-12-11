@@ -10,6 +10,7 @@ dependencies = [
     "matplotlib>=3.8",
     "tqdm>=4.66",
     "pyarrow>=26.0.1",
+    "peft==0.22.0",
 ]
 
 # Optimized linear-attention kernels for e.g., Qwen3.5 / Qwen3.6 (CUDA only); not needed for Qwen3 (standard attention).
