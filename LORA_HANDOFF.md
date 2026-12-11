@@ -3,11 +3,11 @@
 Run these commands from the shared repository root on macOS or Linux with Python 3.11+. The example uses a BF16-capable CUDA GPU. For Apple Silicon, set `device = "mps"` in your copy and use a PyTorch build that supports MPS BF16.
 
 ```sh
-uv sync --locked --extra lora
+uv sync --locked
 source .venv/bin/activate
 ```
 
-Get the team’s tokenized bundle separately and place it at `data/memoir-corpus-reviewed-90-10/`. The loader expects the bundle's `summary.json` plus `tokens.json` and `chunks.json` under each book ID. The checkpoint revision in the config must match the bundle. The first model load needs access to that Hugging Face snapshot or a populated local cache.
+Get the team’s tokenized bundle separately and verify it into `data/memoirs/` using [MEMOIR_DATA.md](MEMOIR_DATA.md). The loader expects the bundle's `summary.json` plus `tokens.json` and `chunks.json` under each book ID. The checkpoint revision in the config must match the bundle. The first model load needs access to that Hugging Face snapshot or a populated local cache.
 
 ```sh
 python -m scripts.run_lora_corpus plan --config lora.example.toml
@@ -25,7 +25,7 @@ python -m scripts.run_lora_corpus generate --run runs/lora-franklin-smoke \
 
 - Each author starts from a fresh copy of the same frozen Qwen3-4B checkpoint. Only the LoRA parameters on attention `q_proj` and `v_proj` train. Each adapter learns next-token prediction from its author’s training text.
 - Use rank 8, alpha 32 (`alpha / rank = 4`), dropout 0.05, AdamW at `4e-4`, and one pass with one optimizer step per selected chunk.
-- Keep the existing contiguous 90/10 train/test split and chunks of up to 512 tokens. The planner samples whole chunks from across the training split with a fixed seed, restores book order, and records the resulting token counts. Held-out chunks stay fixed. For a larger run, copy the config to a new filename and output path, choose book IDs, and choose a training-token cap. Omitting the cap uses the smallest selected book’s trainable token count as the ceiling.
+- Keep the existing contiguous 90/10 train/test split and chunks of up to 512 tokens. The planner samples whole chunks from across the training split with a fixed seed, restores book order, and records the resulting token counts. Held-out chunks stay fixed. For the full 50-book experiment, copy the config to a new filename and output path, omit `authors`, and replace `training_token_cap` with `full_training_split = true`. This selects every trainable chunk in each training split.
 
 ## Evidence for the recipe
 

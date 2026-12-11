@@ -1,5 +1,5 @@
 # Quick handoff check. Use a new output directory for each changed recipe.
-bundle = "data/memoir-corpus-reviewed-90-10"
+bundle = "data/memoirs"
 output = "runs/lora-franklin-smoke"
 checkpoint = "Qwen/Qwen3-4B"
 revision = "1cfa9a7208912126459214e8b04321603b3df60c"
