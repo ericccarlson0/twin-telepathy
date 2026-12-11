@@ -1,0 +1,16 @@
+# Quick handoff check. Use a new output directory for each changed recipe.
+bundle = "data/memoirs"
+output = "runs/lora-franklin-smoke"
+checkpoint = "Qwen/Qwen3-4B"
+revision = "1cfa9a7208912126459214e8b04321603b3df60c"
+authors = ["benjamin-franklin--the-autobiography-of-benjamin-franklin"]
+training_token_cap = 2048
+seed = 42
+device = "cuda"
+dtype = "bfloat16"
+
+[lora]
+rank = 8
+alpha = 32
+dropout = 0.05
+learning_rate = 4e-4

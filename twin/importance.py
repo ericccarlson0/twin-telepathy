@@ -215,6 +215,8 @@ def collect_activation_stats(
     batches: Iterable[dict[str, torch.Tensor]],
     desc: str = "collect",
     total: int | None = None,
+    *,
+    on_hidden_states=None,
 ) -> ActivationStats:
     device = next(model.parameters()).device
     # Skip the LM head (use the "base model") when we are not steering it.
@@ -233,7 +235,15 @@ def collect_activation_stats(
                 col.row_mask = stat_mask.reshape(-1).float()
                 col.n_real = int(stat_mask.sum())
                 col.stats.n_tokens += col.n_real
-                fwd(input_ids=ids, attention_mask=att_mask, use_cache=False)
+                if on_hidden_states is None:
+                    fwd(input_ids=ids, attention_mask=att_mask, use_cache=False)
+                else:
+                    if need_head:
+                        raise ValueError("joint residual collection expects backbone layers")
+                    result = fwd(input_ids=ids, attention_mask=att_mask, use_cache=False,
+                                 output_hidden_states=True, return_dict=True)
+                    on_hidden_states(result.hidden_states, stat_mask)
+                    del result
                 col.step()
     finally:
         model.train(was_training)
