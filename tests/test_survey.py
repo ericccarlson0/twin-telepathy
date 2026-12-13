@@ -1,6 +1,7 @@
 import pytest
 import torch
 
+from twin.config import WeightConfig
 from twin.data import make_batches
 from twin.evaluate import evaluate_items
 from twin.importance import collect_activation_stats
@@ -174,7 +175,7 @@ def test_run_survey_targets_matches_single_target_runs(llama, tokenizer, tmp_pat
 
     corpus = _people(5)
     cfg = SurveyConfig(model=str(tmp_path), data_dir="unused", stats_frac=1.0, panel_size=4,
-                       heldout_frac=0.5, batch_size=2, rho=[0.1],
+                       heldout_frac=0.5, batch_size=2, weight=WeightConfig(rho=[0.1]),
                        run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
     many = run_survey_targets(cfg, llama, tokenizer, ["p1", "p3"], corpus)
     assert len(many) == 2
@@ -195,7 +196,7 @@ def test_run_survey_targets_leave_one_out_contrast(llama, tokenizer, tmp_path, s
 
     corpus = _people(5)
     cfg = SurveyConfig(model=str(tmp_path), data_dir="unused", stats_frac=stats_frac, panel_size=2,
-                       heldout_frac=0.5, batch_size=2, rho=[0.1],
+                       heldout_frac=0.5, batch_size=2, weight=WeightConfig(rho=[0.1]),
                        run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
     stats_set, _ = select_people(list(corpus), cfg.stats_frac, cfg.panel_size, cfg.seed)
     if targets is None:  # one inside, one outside the stats set
@@ -219,7 +220,7 @@ def test_run_survey_targets_collects_ref_stats_once(llama, tokenizer, tmp_path):
 
     corpus = _people(5)
     cfg = SurveyConfig(model=str(tmp_path), data_dir="unused", stats_frac=1.0, panel_size=4,
-                       heldout_frac=0.5, batch_size=2, rho=[0.1],
+                       heldout_frac=0.5, batch_size=2, weight=WeightConfig(rho=[0.1]),
                        run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
     run_dirs = run_survey_targets(cfg, llama, tokenizer, ["p1", "p3"], corpus)
     refs = [[json.loads(line) for line in (d / "events.jsonl").read_text().splitlines()

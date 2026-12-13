@@ -47,10 +47,10 @@ The main steps of the pipeline in `PIPELINE.md`, with functions calls.
    LLM Judge, classical statistics, unsupervised clustering of answers, etc.
    interpretability on the fitted stats / vectors / adapters
 
- ─────────────── sanity check (all of the above with --heldout) ───────────────
+ ─────────── sanity check (all of the above with heldout = true) ────────────
   nll_weight.py → run_weight_targets()
      evaluate_authors(base) once → weight_sweep(): apply_edit → evaluate_authors
      → compare() (delta, selectivity, AUROC) → revert;  same for random_masks_like()
-  answer_activation.py --nll / answer_lora.py --nll  ← PIPELINE step 5, not built:
+  answer_activation.py / answer_lora.py with answer.nll = true:
      same evaluate_authors + compare rows, per condition / per adapter
 ```

@@ -1,0 +1,110 @@
+"""One config for the pipeline: shared settings, plus a section per method and one for answering.
+Read from a TOML file (sections [weight], [activation], [lora], [answer]) with `--set key=value` overrides."""
+
+from __future__ import annotations
+
+import argparse
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .models import DEFAULT_EXCLUDE
+
+
+@dataclass
+class WeightConfig:
+    contrast: str = "others"  # "others" or a path to another prepared bundle (all of its books' train chunks)
+    pool: str = "balanced"  # how other authors' stats are merged: balanced | pooled
+    rho: list[float] = field(default_factory=lambda: [0.01])
+    alpha: list[float] = field(default_factory=lambda: [0.10])
+    beta: list[float] = field(default_factory=lambda: [0.10])
+    standardize: bool = True  # divide mu_pos - mu_neg by its standard error before scoring weights
+    random_control: bool = True
+    gen_prompts: list[str] = field(default_factory=list)
+    gen_max_new_tokens: int = 80
+    save_deltas: bool = False
+
+
+@dataclass
+class ActivationConfig:
+    layers: list[int] = field(default_factory=lambda: [16, 24])  # decoder layers whose output is steered
+    strengths: list[float] = field(default_factory=lambda: [3.0, 4.0])
+    normalize: bool = True  # rescale each book's vector to the mean norm over books
+    random_control: bool = True
+    vecs: str | None = None  # torch file {layer: {book ID or author: vector}} to use instead of computed vectors
+
+
+@dataclass
+class LoraConfig:
+    run_dir: str = "runs/lora"  # plan.json and adapters/<book ID>/
+    rank: int = 8
+    alpha: int = 32
+    dropout: float = 0.05
+    lr: float = 4e-4
+    context: bool = True  # read each chunk after the previous one (not trained on)
+
+
+@dataclass
+class AnswerConfig:
+    questions_file: str = "questions/questions.txt"
+    n_samples: int = 1  # answers per question
+    do_sample: bool = False
+    max_new_tokens: int = 512
+    nll: bool = False  # the NLL sanity check (needs heldout)
+
+
+@dataclass
+class Config:
+    model: str = "Qwen/Qwen3-4B"
+    data_dir: str = "data/memoirs"  # a bundle prepared by twin/memoir_prep.py
+    target: str = ""  # book ID (author--title)
+    heldout: bool = False  # hold out each book's test chunks (for the NLL sanity check); else fit on the full text
+    batch_size: int = 8
+    eval_batch_size: int = 4
+    device: str | None = None
+    device_map: str | None = None  # "auto" to shard across GPUs (overrides device)
+    dtype: str = "bfloat16"
+    include: list[str] | None = None
+    exclude: list[str] = field(default_factory=lambda: list(DEFAULT_EXCLUDE))
+    seed: int = 0
+    run_root: str = "runs"
+    cache_dir: str = ".cache/stats"
+    weight: WeightConfig = field(default_factory=WeightConfig)
+    activation: ActivationConfig = field(default_factory=ActivationConfig)
+    lora: LoraConfig = field(default_factory=LoraConfig)
+    answer: AnswerConfig = field(default_factory=AnswerConfig)
+
+
+SECTIONS = {"weight": WeightConfig, "activation": ActivationConfig, "lora": LoraConfig, "answer": AnswerConfig}
+
+
+def load_config(path: str | None = None, overrides: list[str] = ()) -> Config:
+    """The TOML file at `path` (else the defaults), with overrides such as "heldout=true" or "weight.rho=[0.01]"."""
+    raw = tomllib.loads(Path(path).read_text()) if path else {}
+    for item in overrides:
+        key, _, value = item.partition("=")
+        try:
+            value = tomllib.loads(f"v = {value}")["v"]
+        except tomllib.TOMLDecodeError:
+            pass
+        *sections, name = key.split(".")
+        section = raw
+        for s in sections:
+            section = section.setdefault(s, {})
+        section[name] = value
+    return Config(**{k: SECTIONS[k](**v) if k in SECTIONS else v for k, v in raw.items()})
+
+
+def parse_args(description: str, targets: bool = True, **extra) -> tuple[Config, argparse.Namespace]:
+    """--config and --set (plus --target / --all and any `extra` {flag: argparse kwargs}); returns (config, args)."""
+    ap = argparse.ArgumentParser(description=description)
+    ap.add_argument("--config", help="TOML file (else the defaults)")
+    ap.add_argument("--set", nargs="+", default=[], metavar="KEY=VALUE", help="e.g. heldout=true weight.rho=[0.01]")
+    if targets:
+        ap.add_argument("--target", nargs="+", default=[], help="book ID(s) (author--title) in data_dir")
+        ap.add_argument("--all", action="store_true", help="every book in data_dir")
+    for flag, kwargs in extra.items():
+        ap.add_argument(flag, **kwargs)
+    args = ap.parse_args()
+    assert not targets or args.target or args.all, "--target or --all is required"
+    return load_config(args.config, args.set), args

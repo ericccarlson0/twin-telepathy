@@ -3,23 +3,24 @@
 import argparse
 import dataclasses
 
+from twin.config import WeightConfig
 from twin.experiment import SurveyConfig, run_survey_targets, select_people
 from twin.data import load_corpus
 from twin.models import load_model
 
 
 def main():
-    d = SurveyConfig()
+    d, w = SurveyConfig(), WeightConfig()
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--target", nargs="+", default=[], help="pid(s) (directories under --data-dir)")
     ap.add_argument("--all", action="store_true", help="every person in the stats set as a target")
     ap.add_argument("--list-panel", action="store_true", help="print the evaluation panel and exit")
     ap.add_argument("--model", default=d.model)
     ap.add_argument("--data-dir", default=d.data_dir)
-    ap.add_argument("--pool", default=d.pool, choices=["balanced", "pooled"])
-    ap.add_argument("--rho", type=float, nargs="+", default=d.rho)
-    ap.add_argument("--alpha", type=float, nargs="+", default=d.alpha)
-    ap.add_argument("--beta", type=float, nargs="+", default=d.beta)
+    ap.add_argument("--pool", default=w.pool, choices=["balanced", "pooled"])
+    ap.add_argument("--rho", type=float, nargs="+", default=w.rho)
+    ap.add_argument("--alpha", type=float, nargs="+", default=w.alpha)
+    ap.add_argument("--beta", type=float, nargs="+", default=w.beta)
     ap.add_argument("--heldout-frac", type=float, default=d.heldout_frac)
     ap.add_argument("--stats-frac", type=float, default=d.stats_frac)
     ap.add_argument("--panel-size", type=int, default=d.panel_size)
@@ -44,8 +45,9 @@ def main():
         return
     targets = stats_set if args.pop("all") else args.pop("target")
     assert targets, "--target or --all is required"
-    cfg = SurveyConfig(**{k: v for k, v in args.items()
-                          if k in {f.name for f in dataclasses.fields(SurveyConfig)} - {"target"}})
+    weight = WeightConfig(**{k: args.pop(k) for k in [f.name for f in dataclasses.fields(WeightConfig)] if k in args})
+    cfg = SurveyConfig(weight=weight, **{k: v for k, v in args.items()
+                                         if k in {f.name for f in dataclasses.fields(SurveyConfig)} - {"target"}})
     model, tok = load_model(cfg.model, cfg.device, cfg.dtype, cfg.device_map)
     for run_dir in run_survey_targets(cfg, model, tok, targets, corpus):
         print("run dir:", run_dir)

@@ -61,6 +61,7 @@ Evaluate. etc.
 
 ## Layout
 
+* `twin/config.py` one config for the pipeline (shared settings; `[weight]`, `[activation]`, `[lora]`, `[answer]` sections), from TOML with `--set` overrides
 * `twin/models.py` loads HF model; finds steerable layers
 * `twin/importance.py` forward pre-hooks; computes per-input-feature `sum(x)`, `sum(x^2)` and `count`; scores
 * `twin/weight_steering.py` top-rho (topk) masks, amp/sup sets, in-place edit, random-mask control
@@ -73,7 +74,7 @@ Evaluate. etc.
 * `twin/survey.py` Twin-2K-500 survey text -> answer-masked training chunks + held-out question items
 * `twin/experiment.py` end-to-end pipeline over Hyperparameter Grid (rho, alpha, beta); `run_weight` (authors) and `run_survey` (Twin-2K-500 people) share `weight_sweep`; `fit_stats` collects the stats for both steering methods in one pass per book
 * `twin/monitor.py` | run directory: `config.json`, `events.jsonl`, per-layer JSONL, results
-* `scripts/fit_stats.py`, `scripts/train_lora.py` fit; `scripts/answer_{weight,activation,lora}.py` answer questions (`--nll` for the held-out NLL check); `scripts/nll_weight.py` weight steering's NLL sweep
+* `scripts/fit_stats.py`, `scripts/train_lora.py` fit; `scripts/answer_{weight,activation,lora}.py` answer questions (`answer.nll` for the held-out NLL check); all take `--config` and `--set`; `scripts/nll_weight.py` weight steering's NLL sweep
 
 ## Data
 
@@ -86,8 +87,9 @@ Each memoir has a bundle, and runs will refuse a bundle whose files are not refl
 
 ## Artifacts
 
+- `config.json`: the full config (all sections) and the command line
 - `events.jsonl`: one line per step (data sizes, stats, baseline, eval).
-- `results.json`: per config × {contrastive, `random` control}: statistics computed using NLL (paired deltas, selectivity, AUROC, etc.); also written by `answer_activation.py` and `answer_lora.py` with `--nll`
+- `results.json`: per config × {contrastive, `random` control}: statistics computed using NLL (paired deltas, selectivity, AUROC, etc.); also written by `answer_activation.py` and `answer_lora.py` with `answer.nll`
 - `answers.json`: `{questions, answers: {condition: [[answer]]}}`, from the `answer_*.py` scripts
 - `.cache/stats/<book>_<key>.pt`: per-book stats, keyed by the model, dtype, modules and data
 - `<run>/plan.json`, `<run>/adapters/<book>/{adapter/, training.json}`: from `train_lora.py`

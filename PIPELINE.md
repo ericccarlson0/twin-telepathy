@@ -10,7 +10,7 @@ Every method is (re)trained by this pipeline: (the cached stats and the 50 exist
 
 There are two data modes:
 
-- **Held-out (`--heldout`):** fit on each book's train split (90%); the held-out 10% is used for the NLL sanity check.
+- **Held-out (`heldout = true`):** fit on each book's train split (90%); the held-out 10% is used for the NLL sanity check.
 - **No Held-out (default):** fit on each book's full text; there is no NLL sanity check.
 
 
@@ -30,7 +30,7 @@ All three answer scripts already write the same format to `runs/<prefix>_<book>/
 ### 0. No-held-out mode (`twin/data.py`, `twin/experiment.py`, about 10 lines)
 
 - `load_memoirs(..., heldout=True)`. With `heldout=False`, every chunk (train and test) becomes a train sequence, still with the previous chunk as masked context, and `heldout` is empty. The bundle itself doesn't change.
-- `Config.heldout: bool = False`, a `--heldout` flag on every fit and answer script, passed through `load_bundle`. `nll_weight.py` always holds out.
+- `Config.heldout: bool = False`, read by every fit and answer script, passed through `load_bundle`. `nll_weight.py` always holds out.
 - The stats cache key already includes the data fingerprint, so the two modes get separate cache files. The LoRA run's `plan.json` records the mode.
 
 ### 1. One frozen pass for both steering methods (`twin/experiment.py`, about 10 lines)
@@ -59,13 +59,12 @@ def stat_modules(model, cfg):
 
 - **`twin/lora.py`:** Train Q/V projections only, one pass, one optimizer step per chunk, and save only the adapter.
   - The rank, alpha, lr and dropout default to 8, 32, 4e-4 and 0.05, all set from the config.
-  - Take optional per-chunk masks. With masks, train on `main`'s (previous chunk + chunk) sequences with `labels = -100` on the context tokens, the same data view as the steering stats (default). Without masks (`--no-context`), it trains on each chunk without context (as the 50 existing adapters were).
+  - Take optional per-chunk masks. With masks, train on `main`'s (previous chunk + chunk) sequences with `labels = -100` on the context tokens, the same data view as the steering stats (default). Without masks (`lora.context = false`), it trains on each chunk without context (as the 50 existing adapters were).
 - **`scripts/train_lora.py`:** a thin driver in the style of `answer_*.py`.
-  - `--run` (the run directory), `--target` / `--all`, `--data-dir`, `--heldout`, `--no-context`, and the LoRA hyperparameters and seed as flags.
-  - Use `load_memoirs`, and load the bundle's own model and revision (`summary.json`). Use each book's full text (its train split with `--heldout`), with no equalizing across books.
+  - Use `load_memoirs`, and load the bundle's own model and revision (`summary.json`). Use each book's full text (its train split with `heldout`), with no equalizing across books.
   - Plan: before loading the model, write `<run>/plan.json` to hold the config, the bundle's `summary.json` hash, and each book's chunk and token counts; a resumed run must match it.
   - Per book: a fresh bf16 base, `torch.manual_seed(cfg.seed)`, gradient checkpointing, then `train_adapter`.
-  - Output to `<run>/adapters/<book>/adapter/`, which is the layout `answer_lora.py --adapters` reads, plus `training.json` with the losses (in `<run>/staging/`; moved when done). Each invocation logs with `RunLogger` to `<run>/logs/`.
+  - Output to `<run>/adapters/<book>/adapter/`, which is where `answer_lora.py` reads them (`lora.run_dir`), plus `training.json` with the losses (in `<run>/staging/`; moved when done). Each invocation logs with `RunLogger` to `<run>/logs/`.
   - Skip books whose adapter already exists; runs can resume.
 
 ### 4. One model, revision and precision (about 20 lines)
@@ -81,9 +80,9 @@ def stat_modules(model, cfg):
 
 `evaluate_authors` and `compare` work on any model.
 - **Activation Steering:** evaluate for each layer-by-strength.
-- **LoRA:** evaluate the `PeftModel` (and no random control); the adapters' `plan.json` must show they were trained with `--heldout` on the same bundle.
+- **LoRA:** evaluate the `PeftModel` (and no random control); the adapters' `plan.json` must show they were trained with `heldout` on the same bundle.
 
-In every case, the held-out chunks of every book are scored with the previous chunk as context, against the same unedited baseline (which is evaluated once). Output the same `results.json` rows as weight steering (target delta, selectivity against the other books, AUROC, one row per condition and control). `--nll` flag on `answer_activation.py` and `answer_lora.py`.
+In every case, the held-out chunks of every book are scored with the previous chunk as context, against the same unedited baseline (which is evaluated once). Output the same `results.json` rows as weight steering (target delta, selectivity against the other books, AUROC, one row per condition and control). `answer.nll` in `answer_activation.py` and `answer_lora.py`.
 
 ### 6. Questions
 
@@ -98,17 +97,17 @@ In every case, the held-out chunks of every book are scored with the previous ch
 python -m twin.memoir_prep data/memoirs
 
 # 1. fit: one frozen pass per book (stats for both steering methods), then LoRA adapters
-python scripts/fit_stats.py
-python scripts/train_lora.py --all --run runs/<run>
+python scripts/fit_stats.py                  --config run.toml
+python scripts/train_lora.py                 --config run.toml --all
 
 # 2 + 3. answer each question file, with the NLL sanity check
-python scripts/answer_weight.py     --all --questions-file Q --rho .. --alpha .. --beta ..
-python scripts/answer_activation.py --all --questions-file Q --layer 16 24 --strength 3 4 --nll
-python scripts/answer_lora.py       --all --questions-file Q --adapters runs/<run>/adapters --nll
-python scripts/nll_weight.py        --all ...         # weight steering NLL check, with the random control
+python scripts/answer_weight.py     --config run.toml --all --set answer.questions_file=Q
+python scripts/answer_activation.py --config run.toml --all --set answer.questions_file=Q
+python scripts/answer_lora.py       --config run.toml --all --set answer.questions_file=Q
+python scripts/nll_weight.py        --config run.toml --all   # weight steering NLL check, with the random control
 ```
 
-The fit and answer steps above are for the final interventions (no held-out text). For the sanity check, run them with `--heldout` and `--nll` (and `nll_weight.py`, which always holds out).
+The fit and answer steps above are for the final interventions (no held-out text). For the sanity check, run them with `--set heldout=true answer.nll=true` and another `lora.run_dir` (and `nll_weight.py`, which always holds out). `run.toml` holds the one config (`twin.config.Config`: shared settings and the `[weight]`, `[activation]`, `[lora]` and `[answer]` sections); every run dir's `config.json` records all of it.
 
 Fitting costs, per book, one no-grad pass over the train split (shared by both steering methods) and one LoRA training pass. The masks and vectors are derived from the cached stats at answer time.
 

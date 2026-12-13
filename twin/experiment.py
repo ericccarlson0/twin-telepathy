@@ -15,48 +15,21 @@ import itertools
 import json
 import random
 import re
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
 import torch
 
 from .activation import residual_modules
+from .config import Config
 from .data import AuthorData, load_corpus, load_memoirs, make_batches, n_batches
 from .evaluate import chat_answers, compare, compare_acc, evaluate_authors, evaluate_items, generate
 from .importance import ActivationStats, StatsPool, collect_activation_stats, combine_stats
-from .models import DEFAULT_EXCLUDE, get_linear_layers, model_revision, release_memory, weights_checksum
+from .models import get_linear_layers, model_revision, release_memory, weights_checksum
 from .monitor import RunLogger
 from .weight_steering import apply_edit, compute_masks, random_masks_like
 from .survey import build_person_data, question_prompts
-
-
-@dataclass
-class Config:
-    model: str = "Qwen/Qwen3-4B"
-    data_dir: str = "data/memoirs"  # a bundle prepared by twin/memoir_prep.py
-    target: str = ""  # book ID (author--title)
-    heldout: bool = False  # hold out each book's test chunks (for the NLL sanity check); else fit on the full text
-    contrast: str = "others"  # "others" or a path to another prepared bundle (all of its books' train chunks)
-    pool: str = "balanced"  # how other authors' stats are merged: balanced | pooled
-    rho: list[float] = field(default_factory=lambda: [0.01])
-    alpha: list[float] = field(default_factory=lambda: [0.10])
-    beta: list[float] = field(default_factory=lambda: [0.10])
-    batch_size: int = 8
-    eval_batch_size: int = 4
-    device: str | None = None
-    device_map: str | None = None  # "auto" to shard across GPUs (overrides device)
-    dtype: str = "bfloat16"
-    include: list[str] | None = None
-    exclude: list[str] = field(default_factory=lambda: list(DEFAULT_EXCLUDE))
-    random_control: bool = True
-    standardize: bool = True  # divide mu_pos - mu_neg by its standard error before scoring weights
-    gen_prompts: list[str] = field(default_factory=list)
-    gen_max_new_tokens: int = 80
-    save_deltas: bool = False
-    seed: int = 0
-    run_root: str = "runs"
-    cache_dir: str = ".cache/stats"
 
 
 STATS_VERSION = 2  # 2: ActivationStats also stores signed sum(x)
@@ -167,8 +140,8 @@ def run_weight_targets(cfg: Config, model, tokenizer, targets: list[str],
     pool: StatsPool | None = None
     contrast: ActivationStats | None = None
     baseline: Baseline | None = None
-    if cfg.contrast != "others":
-        contrast_books, contrast_summary = load_bundle(cfg.contrast, cfg)
+    if cfg.weight.contrast != "others":
+        contrast_books, contrast_summary = load_bundle(cfg.weight.contrast, cfg)
         contrast_data = AuthorData("contrast", [s for b in contrast_books.values() for s in b.train], [],
                                    sorted(contrast_books), [m for b in contrast_books.values() for m in b.train_masks])
 
@@ -203,31 +176,31 @@ def run_weight_targets(cfg: Config, model, tokenizer, targets: list[str],
             return stats[name]
 
         pos = book_stats(target)
-        if cfg.contrast == "others":
+        if cfg.weight.contrast == "others":
             assert len(books) > 1, "need at least one other book for contrast='others'"
             first = pool is None
             if first:
-                pool = StatsPool((book_stats(name) for name in books), cfg.pool)
+                pool = StatsPool((book_stats(name) for name in books), cfg.weight.pool)
             neg = pool.without(pos)
             if first:  # Sanity Check (once): leave-one-out vs. direct combination.
                 logger.log("contrast_check", **_stats_rel_diff(
-                    neg, combine_stats((book_stats(name) for name in books if name != target), cfg.pool)))
+                    neg, combine_stats((book_stats(name) for name in books if name != target), cfg.weight.pool)))
         else:
-            logger.save_json("contrast_data.json", {"data_dir": cfg.contrast,
-                                                    "summary_sha256": _summary_sha256(cfg.contrast),
+            logger.save_json("contrast_data.json", {"data_dir": cfg.weight.contrast,
+                                                    "summary_sha256": _summary_sha256(cfg.weight.contrast),
                                                     **contrast_summary})
             if contrast is None:
                 contrast = get_stats(model, modules, contrast_data, tcfg, logger, pad_id,
-                                     "contrast_" + Path(cfg.contrast).name)
+                                     "contrast_" + Path(cfg.weight.contrast).name)
             neg = contrast
-        logger.log("contrast", pos_tokens=pos.n_tokens, neg_tokens=neg.n_tokens, mode=cfg.contrast,
-                   pool=cfg.pool)
+        logger.log("contrast", pos_tokens=pos.n_tokens, neg_tokens=neg.n_tokens, mode=cfg.weight.contrast,
+                   pool=cfg.weight.pool)
 
         # STEP: Baseline (once), Modify + Evaluate, Restore
         if baseline is None:
             nll, acc = evaluate(":base")
-            gens = {"base": generate(model, tokenizer, cfg.gen_prompts, cfg.gen_max_new_tokens)} \
-                if cfg.gen_prompts else {}
+            gens = {"base": generate(model, tokenizer, cfg.weight.gen_prompts, cfg.weight.gen_max_new_tokens)} \
+                if cfg.weight.gen_prompts else {}
             baseline = Baseline(nll, acc, gens, target)
             release_memory()
         weight_sweep(tcfg, logger, model, tokenizer, layers, pos, neg, evaluate, baseline=baseline,
@@ -244,25 +217,25 @@ def weight_sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: 
     checksum = weights_checksum(layers)
     if baseline is None:
         nll, acc = evaluate(":base")
-        gens = {"base": generate(model, tokenizer, cfg.gen_prompts, cfg.gen_max_new_tokens)} \
-            if cfg.gen_prompts else {}
+        gens = {"base": generate(model, tokenizer, cfg.weight.gen_prompts, cfg.weight.gen_max_new_tokens)} \
+            if cfg.weight.gen_prompts else {}
         baseline = Baseline(nll, acc, gens, cfg.target)
         release_memory()
     reused = baseline.target != cfg.target
     baseline, base_acc, gens = baseline.nll, baseline.acc, dict(baseline.gens)
     logger.log("baseline", reused=reused, **{f"nll/{author}": nll.mean for author, nll in baseline.items()})
     np.savez(logger.dir / "nll_base.npz", **{author: nll.per_chunk for author, nll in baseline.items()})
-    do_generate = bool(cfg.gen_prompts)
+    do_generate = bool(cfg.weight.gen_prompts)
 
     results = []
-    for rho in cfg.rho:
-        masks, mask_diags = compute_masks(layers, pos, neg, rho, ref, cfg.standardize)
+    for rho in cfg.weight.rho:
+        masks, mask_diags = compute_masks(layers, pos, neg, rho, ref, cfg.weight.standardize)
         logger.save_jsonl(f"layers/masks_rho{rho:g}.jsonl", mask_diags)
         logger.log("masks", rho=rho, n_amp=sum(diag["n_amp"] for diag in mask_diags),
                    n_sup=sum(diag["n_sup"] for diag in mask_diags))
-        random_masks = random_masks_like(layers, masks, cfg.seed) if cfg.random_control else None
+        random_masks = random_masks_like(layers, masks, cfg.seed) if cfg.weight.random_control else None
         release_memory()
-        for alpha, beta in itertools.product(cfg.alpha, cfg.beta):
+        for alpha, beta in itertools.product(cfg.weight.alpha, cfg.weight.beta):
             tag = f"rho{rho:g}_a{alpha:g}_b{beta:g}"
             variants = [("contrastive", masks)] + ([("random", random_masks)] if random_masks else [])
             for kind, variant_masks in variants:
@@ -289,9 +262,9 @@ def weight_sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: 
                     if kind == "contrastive":
                         logger.save_jsonl(f"layers/edit_{tag}.jsonl", edit_rec.diags)
                         if do_generate:
-                            gens[tag] = generate(model, tokenizer, cfg.gen_prompts,
-                                                        cfg.gen_max_new_tokens)
-                        if cfg.save_deltas:
+                            gens[tag] = generate(model, tokenizer, cfg.weight.gen_prompts,
+                                                        cfg.weight.gen_max_new_tokens)
+                        if cfg.weight.save_deltas:
                             edit_rec.save_delta(logger.dir / f"delta_{tag}.pt")
                 finally:
                     edit_rec.revert()
@@ -315,25 +288,17 @@ def weight_sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: 
             logger.log("WARNING_revert_mismatch", drift=drift)
 
     if gens:
-        logger.save_json("generations.json", {"prompts": cfg.gen_prompts, "outputs": gens})
+        logger.save_json("generations.json", {"prompts": cfg.weight.gen_prompts, "outputs": gens})
     logger.save_json("results.json", results)
     logger.log("done", run_dir=str(logger.dir))
     logger.close()
     return results
 
 
-@dataclass
-class WeightAnswerConfig(Config):
-    questions: list[str] = field(default_factory=list)
-    n_samples: int = 1  # answers per question
-    do_sample: bool = False
-    max_new_tokens: int = 512
-
-
-def answer_weight_targets(cfg: WeightAnswerConfig, model, tokenizer, targets: list[str]) -> list[Path]:
-    """Answers to cfg.questions from the unedited model (once) and from each target's edit (and its random-mask
+def answer_weight_targets(cfg: Config, model, tokenizer, targets: list[str], questions: list[str]) -> list[Path]:
+    """Answers to the questions from the unedited model (once) and from each target's edit (and its random-mask
     control); no evaluation. One run dir per target, with answers.json."""
-    assert cfg.contrast == "others" and cfg.questions
+    assert cfg.weight.contrast == "others" and questions
     books, summary = load_bundle(cfg.data_dir, cfg)
     missing = [target for target in targets if target not in books]
     assert targets and not missing, f"targets not in {cfg.data_dir}: {missing[:5]}"
@@ -343,8 +308,8 @@ def answer_weight_targets(cfg: WeightAnswerConfig, model, tokenizer, targets: li
     base = None
 
     def answer(logger, condition):
-        answers, n_truncated = chat_answers(model, tokenizer, cfg.questions, cfg.n_samples, cfg.max_new_tokens,
-                                            cfg.do_sample, cfg.seed)
+        answers, n_truncated = chat_answers(model, tokenizer, questions, cfg.answer.n_samples,
+                                            cfg.answer.max_new_tokens, cfg.answer.do_sample, cfg.seed)
         release_memory()
         logger.log("answered", condition=condition, n_truncated=n_truncated)
         return answers
@@ -357,19 +322,19 @@ def answer_weight_targets(cfg: WeightAnswerConfig, model, tokenizer, targets: li
                                        **summary})
         if pool is None:
             stats = fit_stats(model, tokenizer, books, cfg, logger)
-            pool = StatsPool(stats.values(), cfg.pool)
+            pool = StatsPool(stats.values(), cfg.weight.pool)
         pos = stats[target]
         neg = pool.without(pos)
         checksum = weights_checksum(layers)
         if base is None:
             base = answer(logger, "base")
         answers = {"base": base}
-        for rho in cfg.rho:
-            masks, _ = compute_masks(layers, pos, neg, rho, None, cfg.standardize)
-            random_masks = random_masks_like(layers, masks, cfg.seed) if cfg.random_control else None
+        for rho in cfg.weight.rho:
+            masks, _ = compute_masks(layers, pos, neg, rho, None, cfg.weight.standardize)
+            random_masks = random_masks_like(layers, masks, cfg.seed) if cfg.weight.random_control else None
             release_memory()
             variants = [("contrastive", masks)] + ([("random", random_masks)] if random_masks else [])
-            for alpha, beta in itertools.product(cfg.alpha, cfg.beta):
+            for alpha, beta in itertools.product(cfg.weight.alpha, cfg.weight.beta):
                 for kind, variant_masks in variants:
                     condition = f"rho{rho:g}_a{alpha:g}_b{beta:g}_{kind}"
                     edit_rec = apply_edit(layers, variant_masks, alpha, beta)
@@ -384,7 +349,7 @@ def answer_weight_targets(cfg: WeightAnswerConfig, model, tokenizer, targets: li
         logger.log("weights_check", n_layers_changed=len(changed), changed=changed[:5])
         if changed:
             logger.log("WARNING_weights_not_restored", n_layers_changed=len(changed))
-        logger.save_json("answers.json", {"questions": cfg.questions, "answers": answers})
+        logger.save_json("answers.json", {"questions": questions, "answers": answers})
         logger.log("done", run_dir=str(logger.dir))
         logger.close()
         run_dirs.append(logger.dir)
@@ -444,7 +409,7 @@ def run_survey_targets(cfg: SurveyConfig, model, tokenizer, targets: list[str],
     """Run several targets in one process.
     Each person's data and activation stats are built (or loaded from the cache) once and kept in
     memory across targets."""
-    assert cfg.contrast == "others", "survey runs contrast against other people"
+    assert cfg.weight.contrast == "others", "survey runs contrast against other people"
     assert cfg.mask_score in ("ref", "contrast"), cfg.mask_score
     corpus = corpus if corpus is not None else load_corpus(cfg.data_dir)
     missing = [target for target in targets if target not in corpus]
@@ -496,15 +461,15 @@ def run_survey_targets(cfg: SurveyConfig, model, tokenizer, targets: list[str],
         if cfg.contrast_k is None:
             first = pool is None
             if first:
-                pool = StatsPool((person_stats(name) for name in base_stats_set), cfg.pool)
+                pool = StatsPool((person_stats(name) for name in base_stats_set), cfg.weight.pool)
             neg = pool.without(pos if target in base_stats_set else None)
             if first:  # Sanity Check (once): leave-one-out vs. direct combination.
                 logger.log("contrast_check", **_stats_rel_diff(
-                    neg, combine_stats((person_stats(name) for name in others), cfg.pool)))
+                    neg, combine_stats((person_stats(name) for name in others), cfg.weight.pool)))
         else:
-            neg = combine_stats((person_stats(name) for name in others), cfg.pool)
-        logger.log("contrast", pos_tokens=pos.n_tokens, neg_tokens=neg.n_tokens, mode=cfg.contrast,
-                   pool=cfg.pool, n_stats_in_memory=n_cached)
+            neg = combine_stats((person_stats(name) for name in others), cfg.weight.pool)
+        logger.log("contrast", pos_tokens=pos.n_tokens, neg_tokens=neg.n_tokens, mode=cfg.weight.contrast,
+                   pool=cfg.weight.pool, n_stats_in_memory=n_cached)
 
         def evaluate(tag, names=None):
             sets = {name: items[name] for name in (eval_panel if names is None else names)}

@@ -4,6 +4,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
+from twin.config import AnswerConfig, WeightConfig
 from twin.data import load_memoirs, make_batches
 from twin.evaluate import chunk_nll
 from twin.memoir_prep import chunk_spans, partition_train_test, prepare_bundle
@@ -104,7 +105,7 @@ def test_run_on_memoir_bundle(llama, tokenizer, tmp_path):
     model_dir.mkdir()
     _bundle(tmp_path / "memoirs", ["a--one", "b--two", "c--three"], checkpoint=str(model_dir), revision="local")
     cfg = Config(model=str(model_dir), data_dir=str(tmp_path / "memoirs"), target="b--two", heldout=True, batch_size=2,
-                 rho=[0.1], run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
+                 weight=WeightConfig(rho=[0.1]), run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
     run_dir = run_weight(cfg, llama, tokenizer)
     results = json.loads((run_dir / "results.json").read_text())
     books, _ = load_memoirs(tmp_path / "memoirs")
@@ -122,8 +123,9 @@ def test_run_targets_matches_single_runs_and_scores_baseline_once(llama, tokeniz
     model_dir = tmp_path / "model"
     model_dir.mkdir()
     _bundle(tmp_path / "memoirs", ["a--one", "b--two", "c--three"], checkpoint=str(model_dir), revision="local")
-    cfg = ex.Config(model=str(model_dir), data_dir=str(tmp_path / "memoirs"), heldout=True, batch_size=2, rho=[0.1],
-                    alpha=[0.05, 0.1], beta=[0.1], gen_prompts=["alpha beta"], gen_max_new_tokens=3,
+    cfg = ex.Config(model=str(model_dir), data_dir=str(tmp_path / "memoirs"), heldout=True, batch_size=2,
+                    weight=WeightConfig(rho=[0.1], alpha=[0.05, 0.1], beta=[0.1], gen_prompts=["alpha beta"],
+                                        gen_max_new_tokens=3),
                     run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
     tags = []
     evaluate_authors = ex.evaluate_authors
@@ -174,10 +176,11 @@ def test_answer_weight_targets_answers_once_unedited_and_per_edit(llama, tokeniz
     model_dir.mkdir()
     _bundle(tmp_path / "memoirs", ["a--one", "b--two", "c--three"], checkpoint=str(model_dir), revision="local")
     questions = ["Who?", "Why did you leave home?"]
-    cfg = ex.WeightAnswerConfig(model=str(model_dir), data_dir=str(tmp_path / "memoirs"), batch_size=2, rho=[0.1],
-                                alpha=[0.1], beta=[0.1], questions=questions, max_new_tokens=4, n_samples=2,
-                                do_sample=True, run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
-    run_dirs = ex.answer_weight_targets(cfg, llama, chat, ["a--one", "c--three"])
+    cfg = ex.Config(model=str(model_dir), data_dir=str(tmp_path / "memoirs"), batch_size=2,
+                    weight=WeightConfig(rho=[0.1], alpha=[0.1], beta=[0.1]),
+                    answer=AnswerConfig(max_new_tokens=4, n_samples=2, do_sample=True),
+                    run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
+    run_dirs = ex.answer_weight_targets(cfg, llama, chat, ["a--one", "c--three"], questions)
     for i, run_dir in enumerate(run_dirs):
         events = [json.loads(line) for line in (run_dir / "events.jsonl").read_text().splitlines()]
         answered = [e["condition"] for e in events if e["event"] == "answered"]
