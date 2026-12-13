@@ -3,6 +3,7 @@ output, at every position."""
 
 from __future__ import annotations
 
+import zlib
 from contextlib import contextmanager
 
 import torch
@@ -19,12 +20,27 @@ def residual_modules(model: nn.Module) -> dict[str, nn.Module]:
             for i in range(len(blocks))}
 
 
-def steering_vectors(stats: dict[str, ActivationStats], layer: int) -> dict[str, torch.Tensor]:
-    """{name: mean(name) - unweighted mean over the other names' means} at decoder layer `layer`'s output."""
+def steering_vectors(stats: dict[str, ActivationStats], layer: int,
+                     normalize: bool = True) -> dict[str, torch.Tensor]:
+    """{name: mean(name) - unweighted mean over the other names' means} at decoder layer `layer`'s output.
+    With `normalize`, every vector is rescaled to the mean norm over names."""
     names = list(stats)
     means = torch.stack([stats[n].mean(f"resid.{layer}") for n in names])
     total = means.sum(0)
-    return {n: (means[k] - (total - means[k]) / (len(names) - 1)).float() for k, n in enumerate(names)}
+    vecs = {n: (means[k] - (total - means[k]) / (len(names) - 1)).float() for k, n in enumerate(names)}
+    return normalize_vectors(vecs) if normalize else vecs
+
+
+def normalize_vectors(vecs: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    norm = sum(v.norm() for v in vecs.values()) / len(vecs)
+    return {n: v * (norm / v.norm()) for n, v in vecs.items()}
+
+
+def random_like(vec: torch.Tensor, seed: int, name: str, layer: int) -> torch.Tensor:
+    """A random direction with the norm of `vec` (the control); seeded by (seed, name, layer)."""
+    g = torch.Generator().manual_seed(zlib.crc32(f"{seed}/{name}/{layer}".encode()))
+    r = torch.randn(vec.shape, generator=g)
+    return r * (vec.norm() / r.norm())
 
 
 @contextmanager

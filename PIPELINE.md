@@ -30,7 +30,7 @@ All three answer scripts already write the same format to `runs/<prefix>_<book>/
 ### 0. No-held-out mode (`twin/data.py`, `twin/experiment.py`, about 10 lines)
 
 - `load_memoirs(..., heldout=True)`. With `heldout=False`, every chunk (train and test) becomes a train sequence, still with the previous chunk as masked context, and `heldout` is empty. The bundle itself doesn't change.
-- `Config.heldout: bool = True`, a `--no-heldout` flag on every fit and answer script, passed through `load_bundle`.
+- `Config.heldout: bool = False`, a `--heldout` flag on every fit and answer script, passed through `load_bundle`. `nll_weight.py` always holds out.
 - The stats cache key already includes the data fingerprint, so the two modes get separate cache files. The LoRA run's `plan.json` records the mode.
 
 ### 1. One frozen pass for both steering methods (`twin/experiment.py`, about 10 lines)
@@ -52,7 +52,7 @@ def stat_modules(model, cfg):
 
 - `steering_vectors` stays as it is: the book's mean minus the unweighted mean over the other books, at decoder layer L's output.
 - `normalize: bool = True` rescales each book's vector to the mean norm across books at that layer. `--no-normalize` turns it off.
-- **random-direction control:** `random_like(vec, seed)`, a random direction with the same norm as the book's vector, seeded per book and layer. Note that the role is the same as the role weight steering's random-mask control plays (the same dose, but no author signal). `--no-random-control` turns it off.
+- **random-direction control:** `random_like`, a random direction with the same norm as the book's vector, seeded per book and layer. Note that the role is the same as the role weight steering's random-mask control plays (the same dose, but no author signal). `--no-random-control` turns it off.
 - `answer_activation.py` already sweeps `--layer` by `--strength`, with one setting for every target.
 
 ### 3. LoRA training (`twin/lora.py` + `scripts/train_lora.py`, about 120 lines)
@@ -108,7 +108,7 @@ python scripts/answer_lora.py       --all --questions-file Q --adapters runs/<ru
 python scripts/nll_weight.py        --all ...         # weight steering NLL check, with the random control
 ```
 
-For the final interventions, run the fit and answer steps with `--no-heldout` and without `--nll` / `nll_weight.py`.
+The fit and answer steps above are for the final interventions (no held-out text). For the sanity check, run them with `--heldout` and `--nll` (and `nll_weight.py`, which always holds out).
 
 Fitting costs, per book, one no-grad pass over the train split (shared by both steering methods) and one LoRA training pass. The masks and vectors are derived from the cached stats at answer time.
 

@@ -15,6 +15,7 @@ def main():
     ap.add_argument("--all", action="store_true", help="every book in --data-dir")
     ap.add_argument("--model", default=d.model)
     ap.add_argument("--data-dir", default=d.data_dir)
+    ap.add_argument("--heldout", action="store_true", help="fit on the train split only (else the full text)")
     ap.add_argument("--pool", default=d.pool, choices=["balanced", "pooled"])
     ap.add_argument("--rho", type=float, nargs="+", default=d.rho)
     ap.add_argument("--alpha", type=float, nargs="+", default=d.alpha)

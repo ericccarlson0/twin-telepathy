@@ -60,13 +60,15 @@ def _sha256(path: Path) -> str:
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def load_memoirs(root: str | Path, verify_files: bool = True) -> tuple[dict[str, AuthorData], dict]:
+def load_memoirs(root: str | Path, verify_files: bool = True,
+                 heldout: bool = True) -> tuple[dict[str, AuthorData], dict]:
     """Load a prepared memoir bundle; returns ({book_id: AuthorData}, summary).
 
     train / heldout hold one sequence per train / test chunk: the previous chunk in the book (context) followed by
     the chunk itself; train_masks / heldout_masks mark the chunk's own tokens. So the first test chunk is read in the
     context of the last train chunk (whose tokens are never scored). Checks the draft, token and chunk file hashes
-    against summary.json, each chunk's token hash, and that the chunks tile the token stream."""
+    against summary.json, each chunk's token hash, and that the chunks tile the token stream.
+    With heldout=False, every chunk (train and test) is a train sequence and heldout is empty."""
     root = Path(root)
     summary = json.loads((root / "summary.json").read_text(encoding="utf-8"))
     limit = summary["chunk_limit"]
@@ -95,10 +97,10 @@ def load_memoirs(root: str | Path, verify_files: bool = True) -> tuple[dict[str,
             cursor = end
         if cursor != len(ids):
             raise ValueError(f"{name}: chunks do not cover the token stream")
-        n_train = len(chunks["train"])
+        n_train = len(chunks["train"]) if heldout else len(spans)
         train, train_masks = with_context(ids, spans[:n_train])
-        heldout, heldout_masks = with_context(ids, spans, first=n_train)
-        books[name] = AuthorData(name, train, heldout, [name], train_masks, heldout_masks)
+        test, test_masks = with_context(ids, spans, first=n_train)
+        books[name] = AuthorData(name, train, test, [name], train_masks, test_masks)
     if not books:
         raise ValueError(f"no books in {root}/summary.json")
     return books, summary

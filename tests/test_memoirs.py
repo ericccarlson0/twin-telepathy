@@ -65,6 +65,16 @@ def test_load_memoirs_previous_chunk_is_context(tmp_path):
     assert all(len(c["token_sha256"]) == 64 for c in chunks["train"])
 
 
+def test_load_memoirs_without_heldout_trains_on_every_chunk(tmp_path):
+    _bundle(tmp_path, ["a--one", "b--two"])
+    split, _ = load_memoirs(tmp_path)
+    full, _ = load_memoirs(tmp_path, heldout=False)
+    for name in split:
+        a, b = split[name], full[name]
+        assert b.heldout == [] and b.train == a.train + a.heldout
+        assert b.train_masks == a.train_masks + a.heldout_masks
+
+
 def test_load_memoirs_rejects_changed_files(tmp_path):
     _bundle(tmp_path, ["a--one"])
     draft = tmp_path / "a--one" / "draft.txt"
@@ -93,7 +103,7 @@ def test_run_on_memoir_bundle(llama, tokenizer, tmp_path):
     model_dir = tmp_path / "model"
     model_dir.mkdir()
     _bundle(tmp_path / "memoirs", ["a--one", "b--two", "c--three"], checkpoint=str(model_dir), revision="local")
-    cfg = Config(model=str(model_dir), data_dir=str(tmp_path / "memoirs"), target="b--two", batch_size=2,
+    cfg = Config(model=str(model_dir), data_dir=str(tmp_path / "memoirs"), target="b--two", heldout=True, batch_size=2,
                  rho=[0.1], run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
     run_dir = run_weight(cfg, llama, tokenizer)
     results = json.loads((run_dir / "results.json").read_text())
@@ -112,7 +122,7 @@ def test_run_targets_matches_single_runs_and_scores_baseline_once(llama, tokeniz
     model_dir = tmp_path / "model"
     model_dir.mkdir()
     _bundle(tmp_path / "memoirs", ["a--one", "b--two", "c--three"], checkpoint=str(model_dir), revision="local")
-    cfg = ex.Config(model=str(model_dir), data_dir=str(tmp_path / "memoirs"), batch_size=2, rho=[0.1],
+    cfg = ex.Config(model=str(model_dir), data_dir=str(tmp_path / "memoirs"), heldout=True, batch_size=2, rho=[0.1],
                     alpha=[0.05, 0.1], beta=[0.1], gen_prompts=["alpha beta"], gen_max_new_tokens=3,
                     run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
     tags = []

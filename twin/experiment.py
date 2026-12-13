@@ -21,6 +21,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from .activation import residual_modules
 from .data import AuthorData, load_corpus, load_memoirs, make_batches, n_batches
 from .evaluate import chat_answers, compare, compare_acc, evaluate_authors, evaluate_items, generate
 from .importance import ActivationStats, StatsPool, collect_activation_stats, combine_stats
@@ -35,6 +36,7 @@ class Config:
     model: str = "Qwen/Qwen3-4B"
     data_dir: str = "data/memoirs"  # a bundle prepared by twin/memoir_prep.py
     target: str = ""  # book ID (author--title)
+    heldout: bool = False  # hold out each book's test chunks (for the NLL sanity check); else fit on the full text
     contrast: str = "others"  # "others" or a path to another prepared bundle (all of its books' train chunks)
     pool: str = "balanced"  # how other authors' stats are merged: balanced | pooled
     rho: list[float] = field(default_factory=lambda: [0.01])
@@ -44,7 +46,7 @@ class Config:
     eval_batch_size: int = 4
     device: str | None = None
     device_map: str | None = None  # "auto" to shard across GPUs (overrides device)
-    dtype: str = "float32"
+    dtype: str = "bfloat16"
     include: list[str] | None = None
     exclude: list[str] = field(default_factory=lambda: list(DEFAULT_EXCLUDE))
     random_control: bool = True
@@ -97,9 +99,14 @@ def get_stats(model, layers, data: AuthorData, cfg: Config, logger: RunLogger, p
     return stats
 
 
+def stat_modules(model, cfg: Config) -> dict:
+    """Linear-layer inputs (weight steering) and decoder-layer outputs (activation steering), for one pass."""
+    return {**get_linear_layers(model, cfg.include, cfg.exclude), **residual_modules(model)}
+
+
 def load_bundle(path: str, cfg: Config) -> tuple[dict[str, AuthorData], dict]:
     """load_memoirs, checking that the bundle was tokenized for the model being steered."""
-    books, summary = load_memoirs(path)
+    books, summary = load_memoirs(path, heldout=cfg.heldout)
     expected = (cfg.model, model_revision(cfg.model))
     if (summary["checkpoint"], summary["revision"]) != expected:
         raise ValueError(f"{path} was tokenized for {summary['checkpoint']}@{summary['revision']}, "
@@ -130,6 +137,7 @@ def run_weight_targets(cfg: Config, model, tokenizer, targets: list[str],
     With several targets in one process, the bundle is loaded, stats are collected (or read from the cache) for all
     targets, and the unedited model is evaluated once.
     With contrast="others", each target's contrast is the pool of all books' stats with the target left out."""
+    assert cfg.heldout, "the NLL sanity check needs held-out text (heldout=True)"
     summary = None
     if books is None:
         books, summary = load_bundle(cfg.data_dir, cfg)
@@ -137,6 +145,7 @@ def run_weight_targets(cfg: Config, model, tokenizer, targets: list[str],
     assert targets and not missing, f"targets not in {cfg.data_dir}: {missing[:5]}"
     pad_id = tokenizer.pad_token_id
     layers = get_linear_layers(model, cfg.include, cfg.exclude)
+    modules = stat_modules(model, cfg)
     n_params_steerable = sum(module.weight.numel() for module in layers.values())
     n_params_total = sum(param.numel() for param in model.parameters())
     heldout = {name: book.heldout for name, book in books.items() if book.heldout}
@@ -177,7 +186,7 @@ def run_weight_targets(cfg: Config, model, tokenizer, targets: list[str],
         # STEP: Collect Activations (once per book, then held in memory)
         def book_stats(name):
             if name not in stats:
-                stats[name] = get_stats(model, layers, books[name], tcfg, logger, pad_id, name)
+                stats[name] = get_stats(model, modules, books[name], tcfg, logger, pad_id, name)
             return stats[name]
 
         pos = book_stats(target)
@@ -195,7 +204,7 @@ def run_weight_targets(cfg: Config, model, tokenizer, targets: list[str],
                                                     "summary_sha256": _summary_sha256(cfg.contrast),
                                                     **contrast_summary})
             if contrast is None:
-                contrast = get_stats(model, layers, contrast_data, tcfg, logger, pad_id,
+                contrast = get_stats(model, modules, contrast_data, tcfg, logger, pad_id,
                                      "contrast_" + Path(cfg.contrast).name)
             neg = contrast
         logger.log("contrast", pos_tokens=pos.n_tokens, neg_tokens=neg.n_tokens, mode=cfg.contrast,
@@ -317,6 +326,7 @@ def answer_weight_targets(cfg: WeightAnswerConfig, model, tokenizer, targets: li
     missing = [target for target in targets if target not in books]
     assert targets and not missing, f"targets not in {cfg.data_dir}: {missing[:5]}"
     layers = get_linear_layers(model, cfg.include, cfg.exclude)
+    modules = stat_modules(model, cfg)
     stats: dict[str, ActivationStats] = {}
     pool: StatsPool | None = None
     base = None
@@ -336,7 +346,7 @@ def answer_weight_targets(cfg: WeightAnswerConfig, model, tokenizer, targets: li
                                        **summary})
         for name in books:
             if name not in stats:
-                stats[name] = get_stats(model, layers, books[name], tcfg, logger, tokenizer.pad_token_id, name)
+                stats[name] = get_stats(model, modules, books[name], tcfg, logger, tokenizer.pad_token_id, name)
         if pool is None:
             pool = StatsPool(stats.values(), cfg.pool)
         pos = stats[target]
