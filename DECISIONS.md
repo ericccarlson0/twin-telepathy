@@ -37,7 +37,7 @@ Use *rank 8, alpha 32, lr 4e-4, dropout 0.05*, but add the hyperparameters to th
 
 **D10. Generation protocol** (this matters most for comparing methods).
 
-We should sample greedy and cut off answers at 512 new tokens. We can use the bare question for now.
+We should sample greedy and cut off answers at 1024 new tokens (raised from 512, which over half of the answers hit); truncation beyond that is accepted. We can use the bare question for now.
 
 **D11. Question set.**
 `questions/questions.txt` (24, used in all main runs) and Nicole's 15 situational questions (DEV 10 / FINAL 5, two of the DEV questions used as "anchors" to detect collapse). And no need for a dev/test split of questions.
@@ -46,6 +46,9 @@ We should sample greedy and cut off answers at 512 new tokens. We can use the ba
 
 **D12. Sanity check (metrics and NLL scoring protocol).**
 For the sanity-check, we should use held-out NLL, with the previous chunk as context; report the target delta, selectivity against the other books, and AUROC, compared with a random-mask control. Note that these sanity checks are not the true/primary 'evaluation' of the method; those are the questions which are answered at the end.
+
+**D16. Random control.**
+One random control for every book, for both weight steering (random masks) and activation steering (a random direction with the vector's norm). The random control is answered (in the sanity check, evaluated) once and reused for every target.
 
 ## Infrastructure
 

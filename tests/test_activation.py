@@ -65,12 +65,12 @@ def test_normalized_vectors_share_the_mean_norm():
     torch.testing.assert_close(out["b"], torch.tensor([0.0, 3.0]))
 
 
-def test_random_control_has_the_norm_and_is_seeded_per_book_and_layer():
+def test_random_control_has_the_norm_and_is_seeded_per_layer():
     vec = torch.tensor([3.0, 4.0, 0.0])
-    r = random_like(vec, 0, "a", 16)
+    r = random_like(vec, 0, 16)
     assert r.norm().item() == pytest.approx(5.0)
-    assert torch.equal(r, random_like(vec, 0, "a", 16))
-    assert not torch.equal(r, random_like(vec, 0, "b", 16)) and not torch.equal(r, random_like(vec, 0, "a", 24))
+    assert torch.equal(r, random_like(vec, 0, 16))
+    assert not torch.equal(r, random_like(vec, 0, 24)) and not torch.equal(r, random_like(vec, 1, 16))
 
 
 def test_heldout_nll_is_unchanged_by_a_zero_vector_and_changed_by_steering(llama, tmp_path):

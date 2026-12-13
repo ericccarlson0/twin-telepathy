@@ -5,14 +5,13 @@ not in the cache themselves."""
 from dataclasses import asdict
 
 from twin.config import parse_args
-from twin.experiment import _summary_sha256, fit_stats, load_bundle
-from twin.models import load_model
+from twin.experiment import _summary_sha256, fit_stats, load_bundle, load_bundle_model
 from twin.monitor import RunLogger
 
 
 def main():
     cfg, _ = parse_args(__doc__, targets=False)
-    model, tok = load_model(cfg.model, cfg.device, cfg.dtype, cfg.device_map)
+    model, tok = load_bundle_model(cfg)
     books, summary = load_bundle(cfg.data_dir, cfg)
     logger = RunLogger(cfg.run_root, "fit_stats", asdict(cfg))
     logger.save_json("data.json", {"data_dir": cfg.data_dir, "summary_sha256": _summary_sha256(cfg.data_dir),

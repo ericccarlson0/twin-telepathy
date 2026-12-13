@@ -46,16 +46,18 @@ class LoraConfig:
 
 @dataclass
 class AnswerConfig:
-    questions_file: str = "questions/questions.txt"
+    questions_files: list[str] = field(
+        default_factory=lambda: ["questions/questions.txt", "questions/situational-questions.txt"])
     n_samples: int = 1  # answers per question
     do_sample: bool = False
-    max_new_tokens: int = 512
+    max_new_tokens: int = 1024
     nll: bool = False  # the NLL sanity check (needs heldout)
 
 
 @dataclass
 class Config:
     model: str = "Qwen/Qwen3-4B"
+    revision: str | None = None  # None: the bundle's (the revision it was tokenized for)
     data_dir: str = "data/memoirs"  # a bundle prepared by twin/memoir_prep.py
     target: str = ""  # book ID (author--title)
     heldout: bool = False  # hold out each book's test chunks (for the NLL sanity check); else fit on the full text

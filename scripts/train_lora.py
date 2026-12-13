@@ -21,7 +21,9 @@ from twin.monitor import RunLogger
 def main():
     cfg, args = parse_args(__doc__)
     books, summary = load_memoirs(cfg.data_dir, heldout=cfg.heldout)
-    assert cfg.model == summary["checkpoint"], f"{cfg.data_dir} was tokenized for {summary['checkpoint']}"
+    cfg.revision = cfg.revision or summary["revision"]
+    assert (cfg.model, cfg.revision) == (summary["checkpoint"], summary["revision"]), \
+        f"{cfg.data_dir} was tokenized for {summary['checkpoint']}@{summary['revision']}"
     targets = sorted(books) if args.all else args.target
     missing = [t for t in targets if t not in books]
     assert targets and not missing, f"targets not in {cfg.data_dir}: {missing[:5]}"

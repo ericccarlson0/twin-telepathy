@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Answer open-ended questions (one per line in answer.questions_file) with each target's LoRA adapter (from
+"""Answer open-ended questions (one per line in each of answer.questions_files) with each target's LoRA adapter (from
 lora.run_dir; chat template, thinking off), plus the base model. The model and revision are the bundle's (data_dir),
 and must be the adapters'. Writes answers.json in each target's run dir, and with answer.nll (and heldout)
 results.json: every book's held-out NLL with the adapter, against the base model."""
@@ -12,7 +12,7 @@ from peft import PeftModel
 from twin.config import parse_args
 from twin.data import load_memoirs
 from twin.evaluate import chat_answers, compare
-from twin.experiment import _slug, _summary_sha256, evaluate_heldout
+from twin.experiment import _slug, _summary_sha256, evaluate_heldout, load_questions
 from twin.models import load_model, release_memory
 from twin.monitor import RunLogger
 
@@ -28,7 +28,8 @@ def main():
     assert targets and not missing, f"no adapters in {root}: {missing[:5]}"
     summary = json.loads((Path(cfg.data_dir) / "summary.json").read_text())
     model_id, revision = summary["checkpoint"], summary["revision"]
-    assert cfg.model == model_id, f"{cfg.data_dir} was tokenized for {model_id}, not {cfg.model}"
+    cfg.revision = cfg.revision or revision
+    assert (cfg.model, cfg.revision) == (model_id, revision), f"{cfg.data_dir} was tokenized for {model_id}@{revision}"
     plan = json.loads((root.parent / "plan.json").read_text())
     assert plan["heldout"] == cfg.heldout and plan["summary_sha256"] == _summary_sha256(cfg.data_dir), \
         f"the adapters in {root} were not trained on {cfg.data_dir} with heldout={cfg.heldout}"
@@ -38,7 +39,7 @@ def main():
             f"{t} was trained on {config['base_model_name_or_path']}@{config['revision']}"
     if ans.nll:
         books, _ = load_memoirs(cfg.data_dir, heldout=True)
-    questions = [line.strip() for line in open(ans.questions_file) if line.strip()]
+    questions = load_questions(cfg)
 
     model, tok = load_model(model_id, cfg.device, cfg.dtype, cfg.device_map, revision)
 

@@ -115,6 +115,8 @@ def test_run_on_memoir_bundle(llama, tokenizer, tmp_path):
 
     with pytest.raises(ValueError, match="tokenized for"):
         run_weight(Config(**{**cfg.__dict__, "model": str(tmp_path)}), llama, tokenizer)
+    with pytest.raises(ValueError, match="tokenized for"):
+        run_weight(Config(**{**cfg.__dict__, "revision": "other"}), llama, tokenizer)
 
 
 def test_run_targets_matches_single_runs_and_scores_baseline_once(llama, tokenizer, tmp_path, monkeypatch):
@@ -132,10 +134,13 @@ def test_run_targets_matches_single_runs_and_scores_baseline_once(llama, tokeniz
     monkeypatch.setattr(ex, "evaluate_authors", lambda *a, tag="", **k: tags.append(tag) or evaluate_authors(*a, tag=tag, **k))
     many = ex.run_weight_targets(cfg, llama, tokenizer, ["a--one", "c--three"])
     assert tags.count(":base") == 1 and tags.count(":recheck") == 1
+    assert all(tags.count(f":rho0.1_a{a:g}_b0.1") == 3 for a in (0.05, 0.1))  # 2 targets' edits + 1 random
     for i, (run_dir, target) in enumerate(zip(many, ["a--one", "c--three"])):
         events = [json.loads(line) for line in (run_dir / "events.jsonl").read_text().splitlines()]
         kinds = {e["event"]: e for e in events}
         assert kinds["baseline"]["reused"] == (i > 0)
+        assert [e["tag"] for e in events if e["event"] == "reused"] == ([] if i == 0 else ["rho0.1_a0.05_b0.1",
+                                                                                         "rho0.1_a0.1_b0.1"])
         assert kinds["weights_check"]["n_layers_changed"] == 0
         assert ("revert_check" in kinds) == (i == 1)  # re-evaluated after the last target only
         if i == 0:
@@ -163,7 +168,7 @@ def test_weights_checksum_detects_an_unreverted_edit(llama):
     assert weights_checksum(layers) == before
 
 
-def test_answer_weight_targets_answers_once_unedited_and_per_edit(llama, tokenizer, tmp_path):
+def test_answer_weight_targets_answers_base_and_random_once_and_per_edit(llama, tokenizer, tmp_path):
     import twin.experiment as ex
     from twin.evaluate import chat_answers
 
@@ -184,7 +189,10 @@ def test_answer_weight_targets_answers_once_unedited_and_per_edit(llama, tokeniz
     for i, run_dir in enumerate(run_dirs):
         events = [json.loads(line) for line in (run_dir / "events.jsonl").read_text().splitlines()]
         answered = [e["condition"] for e in events if e["event"] == "answered"]
-        assert answered == (["base"] if i == 0 else []) + ["rho0.1_a0.1_b0.1_contrastive", "rho0.1_a0.1_b0.1_random"]
+        reused = [e["condition"] for e in events if e["event"] == "reused"]
+        assert answered == (["base", "rho0.1_a0.1_b0.1_contrastive", "rho0.1_a0.1_b0.1_random"] if i == 0
+                            else ["rho0.1_a0.1_b0.1_contrastive"])
+        assert reused == ([] if i == 0 else ["rho0.1_a0.1_b0.1_random"])
         assert next(e for e in events if e["event"] == "weights_check")["n_layers_changed"] == 0
         saved = json.loads((run_dir / "answers.json").read_text())
         assert saved["questions"] == questions and len(saved["answers"]) == 3

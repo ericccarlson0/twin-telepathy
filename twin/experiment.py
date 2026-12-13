@@ -26,7 +26,7 @@ from .config import Config
 from .data import AuthorData, load_corpus, load_memoirs, make_batches, n_batches
 from .evaluate import chat_answers, compare, compare_acc, evaluate_authors, evaluate_items, generate
 from .importance import ActivationStats, StatsPool, collect_activation_stats, combine_stats
-from .models import get_linear_layers, model_revision, release_memory, weights_checksum
+from .models import get_linear_layers, load_model, model_revision, release_memory, weights_checksum
 from .monitor import RunLogger
 from .weight_steering import apply_edit, compute_masks, random_masks_like
 from .survey import build_person_data, question_prompts
@@ -42,7 +42,7 @@ def _slug(text: str) -> str:
 def stats_cache_key(cfg: Config, layers, data: AuthorData) -> tuple[str, dict]:
     """hash over stats format version, model name + revision, dtype, layer names, and training chunks.
     Returns (key, readable metadata)."""
-    meta = {"stats_version": STATS_VERSION, "model": cfg.model, "revision": model_revision(cfg.model), "dtype": cfg.dtype,
+    meta = {"stats_version": STATS_VERSION, "model": cfg.model, "revision": cfg.revision or model_revision(cfg.model), "dtype": cfg.dtype,
             "layers": list(layers), "data_fingerprint": data.fingerprint()}
     hasher = hashlib.sha1()
     for part in (str(meta["stats_version"]), meta["model"], str(meta["revision"]), meta["dtype"], "|".join(meta["layers"]),
@@ -87,11 +87,21 @@ def fit_stats(model, tokenizer, books: dict[str, AuthorData], cfg: Config, logge
 def load_bundle(path: str, cfg: Config) -> tuple[dict[str, AuthorData], dict]:
     """load_memoirs, checking that the bundle was tokenized for the model being steered."""
     books, summary = load_memoirs(path, heldout=cfg.heldout)
-    expected = (cfg.model, model_revision(cfg.model))
+    expected = (cfg.model, cfg.revision or model_revision(cfg.model))
     if (summary["checkpoint"], summary["revision"]) != expected:
         raise ValueError(f"{path} was tokenized for {summary['checkpoint']}@{summary['revision']}, "
                          f"not {expected[0]}@{expected[1]}; re-run twin.memoir_prep")
     return books, summary
+
+
+def load_bundle_model(cfg: Config):
+    """The model at the bundle's revision (which cfg.revision, if set, must be); sets cfg.revision."""
+    cfg.revision = cfg.revision or json.loads((Path(cfg.data_dir) / "summary.json").read_text())["revision"]
+    return load_model(cfg.model, cfg.device, cfg.dtype, cfg.device_map, cfg.revision)
+
+
+def load_questions(cfg: Config) -> list[str]:
+    return [line.strip() for f in cfg.answer.questions_files for line in open(f) if line.strip()]
 
 
 def evaluate_heldout(model, books: dict[str, AuthorData], batch_size: int, pad_id: int, tag: str = "") -> dict:
@@ -121,7 +131,8 @@ def run_weight_targets(cfg: Config, model, tokenizer, targets: list[str],
                        books: dict[str, AuthorData] | None = None) -> list[Path]:
     """Memoirs: stats on every train chunk (in the context of the previous chunk); NLL on every test chunk.
     With several targets in one process, the bundle is loaded, stats are collected (or read from the cache) for all
-    targets, and the unedited model is evaluated once.
+    targets, and the unedited model and the random-mask control (built from the first target's mask counts) are
+    evaluated once.
     With contrast="others", each target's contrast is the pool of all books' stats with the target left out."""
     assert cfg.heldout, "the NLL sanity check needs held-out text (heldout=True)"
     summary = None
@@ -140,6 +151,7 @@ def run_weight_targets(cfg: Config, model, tokenizer, targets: list[str],
     pool: StatsPool | None = None
     contrast: ActivationStats | None = None
     baseline: Baseline | None = None
+    shared: dict = {}  # the random-mask control, evaluated once
     if cfg.weight.contrast != "others":
         contrast_books, contrast_summary = load_bundle(cfg.weight.contrast, cfg)
         contrast_data = AuthorData("contrast", [s for b in contrast_books.values() for s in b.train], [],
@@ -203,7 +215,7 @@ def run_weight_targets(cfg: Config, model, tokenizer, targets: list[str],
                 if cfg.weight.gen_prompts else {}
             baseline = Baseline(nll, acc, gens, target)
             release_memory()
-        weight_sweep(tcfg, logger, model, tokenizer, layers, pos, neg, evaluate, baseline=baseline,
+        weight_sweep(tcfg, logger, model, tokenizer, layers, pos, neg, evaluate, baseline=baseline, shared=shared,
                      recheck=i == len(targets) - 1)
         run_dirs.append(logger.dir)
     return run_dirs
@@ -211,9 +223,10 @@ def run_weight_targets(cfg: Config, model, tokenizer, targets: list[str],
 
 def weight_sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: ActivationStats,
                  neg: ActivationStats, evaluate, ref: ActivationStats | None = None, baseline: Baseline | None = None,
-                 recheck: bool = True) -> list[dict]:
+                 recheck: bool = True, shared: dict | None = None) -> list[dict]:
     """Edit + Evaluate + Revert.
-    `baseline`: the unedited model's evaluation, if already computed."""
+    `baseline`: the unedited model's evaluation, if already computed.
+    `shared`: the random-mask control's evaluations by tag, reused across targets (filled on first use)."""
     checksum = weights_checksum(layers)
     if baseline is None:
         nll, acc = evaluate(":base")
@@ -233,43 +246,49 @@ def weight_sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: 
         logger.save_jsonl(f"layers/masks_rho{rho:g}.jsonl", mask_diags)
         logger.log("masks", rho=rho, n_amp=sum(diag["n_amp"] for diag in mask_diags),
                    n_sup=sum(diag["n_sup"] for diag in mask_diags))
-        random_masks = random_masks_like(layers, masks, cfg.seed) if cfg.weight.random_control else None
+        random_masks = None
         release_memory()
         for alpha, beta in itertools.product(cfg.weight.alpha, cfg.weight.beta):
             tag = f"rho{rho:g}_a{alpha:g}_b{beta:g}"
-            variants = [("contrastive", masks)] + ([("random", random_masks)] if random_masks else [])
-            for kind, variant_masks in variants:
-                edit_rec = apply_edit(layers, variant_masks, alpha, beta)
-                try:
-                    # Evaluate the edited model on the held-out data; compare to the baseline.
-                    edited, edited_acc = evaluate(f":{tag}")
-                    cmp = compare(baseline, edited, cfg.target)
-                    if base_acc:
-                        cmp.update(compare_acc(base_acc, edited_acc, cfg.target))
-                        for author, row in cmp["per_author"].items():
-                            row.update(acc_base=base_acc[author], acc_edit=edited_acc[author])
-                    row = {"rho": rho, "alpha": alpha, "beta": beta, "masks": kind, **cmp,
-                           "rel_fro_change_mean": float(np.mean([diag["rel_fro_change"]
-                                                                 for diag in edit_rec.diags]))}
-                    results.append(row)
-                    logger.log("eval", rho=rho, alpha=alpha, beta=beta, masks=kind,
-                               target_delta=cmp["target_delta"],
-                               other_delta=cmp["other_delta_mean"],
-                               selectivity=cmp["selectivity"], auroc=cmp["auroc"],
-                               **({"acc_selectivity": cmp["acc_selectivity"]} if base_acc else {}))
-                    np.savez(logger.dir / f"nll_{tag}_{kind}.npz",
-                             **{author: nll.per_chunk for author, nll in edited.items()})
-                    if kind == "contrastive":
-                        logger.save_jsonl(f"layers/edit_{tag}.jsonl", edit_rec.diags)
-                        if do_generate:
-                            gens[tag] = generate(model, tokenizer, cfg.weight.gen_prompts,
-                                                        cfg.weight.gen_max_new_tokens)
-                        if cfg.weight.save_deltas:
-                            edit_rec.save_delta(logger.dir / f"delta_{tag}.pt")
-                finally:
-                    edit_rec.revert()
-                    del edit_rec
-                    release_memory()
+            for kind in ["contrastive"] + (["random"] if cfg.weight.random_control else []):
+                if kind == "random" and shared is not None and tag in shared:
+                    edited, edited_acc, rel_fro, source = shared[tag]
+                    logger.log("reused", tag=tag, masks=kind, target=source)
+                else:
+                    if kind == "random" and random_masks is None:
+                        random_masks = random_masks_like(layers, masks, cfg.seed)
+                    edit_rec = apply_edit(layers, masks if kind == "contrastive" else random_masks, alpha, beta)
+                    try:
+                        # Evaluate the edited model on the held-out data; compare to the baseline.
+                        edited, edited_acc = evaluate(f":{tag}")
+                        rel_fro = float(np.mean([diag["rel_fro_change"] for diag in edit_rec.diags]))
+                        if kind == "contrastive":
+                            logger.save_jsonl(f"layers/edit_{tag}.jsonl", edit_rec.diags)
+                            if do_generate:
+                                gens[tag] = generate(model, tokenizer, cfg.weight.gen_prompts,
+                                                     cfg.weight.gen_max_new_tokens)
+                            if cfg.weight.save_deltas:
+                                edit_rec.save_delta(logger.dir / f"delta_{tag}.pt")
+                    finally:
+                        edit_rec.revert()
+                        del edit_rec
+                        release_memory()
+                    if kind == "random" and shared is not None:
+                        shared[tag] = edited, edited_acc, rel_fro, cfg.target
+                cmp = compare(baseline, edited, cfg.target)
+                if base_acc:
+                    cmp.update(compare_acc(base_acc, edited_acc, cfg.target))
+                    for author, row in cmp["per_author"].items():
+                        row.update(acc_base=base_acc[author], acc_edit=edited_acc[author])
+                row = {"rho": rho, "alpha": alpha, "beta": beta, "masks": kind, **cmp, "rel_fro_change_mean": rel_fro}
+                results.append(row)
+                logger.log("eval", rho=rho, alpha=alpha, beta=beta, masks=kind,
+                           target_delta=cmp["target_delta"],
+                           other_delta=cmp["other_delta_mean"],
+                           selectivity=cmp["selectivity"], auroc=cmp["auroc"],
+                           **({"acc_selectivity": cmp["acc_selectivity"]} if base_acc else {}))
+                np.savez(logger.dir / f"nll_{tag}_{kind}.npz",
+                         **{author: nll.per_chunk for author, nll in edited.items()})
             logger.save_json("results.json", results)  # incremental: safe to inspect mid-run
         del masks, random_masks  # before the next rho's masks are built
 
@@ -296,8 +315,9 @@ def weight_sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: 
 
 
 def answer_weight_targets(cfg: Config, model, tokenizer, targets: list[str], questions: list[str]) -> list[Path]:
-    """Answers to the questions from the unedited model (once) and from each target's edit (and its random-mask
-    control); no evaluation. One run dir per target, with answers.json."""
+    """Answers to the questions from the unedited model (once) and from each target's edit, and from the random-mask
+    control (built from the first target's mask counts, answered once and reused for every target); no evaluation.
+    One run dir per target, with answers.json."""
     assert cfg.weight.contrast == "others" and questions
     books, summary = load_bundle(cfg.data_dir, cfg)
     missing = [target for target in targets if target not in books]
@@ -306,6 +326,7 @@ def answer_weight_targets(cfg: Config, model, tokenizer, targets: list[str], que
     stats: dict[str, ActivationStats] = {}
     pool: StatsPool | None = None
     base = None
+    random_answers: dict[str, tuple[list, str]] = {}
 
     def answer(logger, condition):
         answers, n_truncated = chat_answers(model, tokenizer, questions, cfg.answer.n_samples,
@@ -313,6 +334,15 @@ def answer_weight_targets(cfg: Config, model, tokenizer, targets: list[str], que
         release_memory()
         logger.log("answered", condition=condition, n_truncated=n_truncated)
         return answers
+
+    def edited_answer(logger, condition, masks, alpha, beta):
+        edit_rec = apply_edit(layers, masks, alpha, beta)
+        try:
+            return answer(logger, condition)
+        finally:
+            edit_rec.revert()
+            del edit_rec
+            release_memory()
 
     run_dirs = []
     for target in targets:
@@ -331,19 +361,20 @@ def answer_weight_targets(cfg: Config, model, tokenizer, targets: list[str], que
         answers = {"base": base}
         for rho in cfg.weight.rho:
             masks, _ = compute_masks(layers, pos, neg, rho, None, cfg.weight.standardize)
-            random_masks = random_masks_like(layers, masks, cfg.seed) if cfg.weight.random_control else None
+            random_masks = None
             release_memory()
-            variants = [("contrastive", masks)] + ([("random", random_masks)] if random_masks else [])
             for alpha, beta in itertools.product(cfg.weight.alpha, cfg.weight.beta):
-                for kind, variant_masks in variants:
-                    condition = f"rho{rho:g}_a{alpha:g}_b{beta:g}_{kind}"
-                    edit_rec = apply_edit(layers, variant_masks, alpha, beta)
-                    try:
-                        answers[condition] = answer(logger, condition)
-                    finally:
-                        edit_rec.revert()
-                        del edit_rec
-                        release_memory()
+                tag = f"rho{rho:g}_a{alpha:g}_b{beta:g}"
+                answers[f"{tag}_contrastive"] = edited_answer(logger, f"{tag}_contrastive", masks, alpha, beta)
+                if not cfg.weight.random_control:
+                    continue
+                if f"{tag}_random" not in random_answers:
+                    random_masks = random_masks or random_masks_like(layers, masks, cfg.seed)
+                    random_answers[f"{tag}_random"] = (
+                        edited_answer(logger, f"{tag}_random", random_masks, alpha, beta), target)
+                answers[f"{tag}_random"], source = random_answers[f"{tag}_random"]
+                if source != target:
+                    logger.log("reused", condition=f"{tag}_random", target=source)
             del masks, random_masks
         changed = [name for name, value in weights_checksum(layers).items() if value != checksum[name]]
         logger.log("weights_check", n_layers_changed=len(changed), changed=changed[:5])

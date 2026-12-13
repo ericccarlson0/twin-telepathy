@@ -36,9 +36,9 @@ def normalize_vectors(vecs: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     return {n: v * (norm / v.norm()) for n, v in vecs.items()}
 
 
-def random_like(vec: torch.Tensor, seed: int, name: str, layer: int) -> torch.Tensor:
-    """A random direction with the norm of `vec` (the control); seeded by (seed, name, layer)."""
-    g = torch.Generator().manual_seed(zlib.crc32(f"{seed}/{name}/{layer}".encode()))
+def random_like(vec: torch.Tensor, seed: int, layer: int) -> torch.Tensor:
+    """A random direction with the norm of `vec` (the control); seeded by (seed, layer), so the same for every book."""
+    g = torch.Generator().manual_seed(zlib.crc32(f"{seed}/{layer}".encode()))
     r = torch.randn(vec.shape, generator=g)
     return r * (vec.norm() / r.norm())
 

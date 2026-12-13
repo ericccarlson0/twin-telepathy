@@ -23,7 +23,7 @@ There are two data modes:
 | Answer | `scripts/answer_weight.py` | `scripts/answer_activation.py` | `scripts/answer_lora.py` (base model and revision hard-coded) |
 | NLL sanity check | `scripts/nll_weight.py` | none | none |
 
-All three answer scripts already write the same format to `runs/<prefix>_<book>/answers.json`: `{questions, answers: {condition: [[str]]}}`; their defaults already match the protocol (greedy decoding, at most 512 new tokens, the bare question in the chat template with thinking off).
+All three answer scripts already write the same format to `runs/<prefix>_<book>/answers.json`: `{questions, answers: {condition: [[str]]}}`; their defaults already match the protocol (greedy decoding, at most 1024 new tokens, the bare question in the chat template with thinking off).
 
 ## What to add to main
 
@@ -100,10 +100,10 @@ python -m twin.memoir_prep data/memoirs
 python scripts/fit_stats.py                  --config run.toml
 python scripts/train_lora.py                 --config run.toml --all
 
-# 2 + 3. answer each question file, with the NLL sanity check
-python scripts/answer_weight.py     --config run.toml --all --set answer.questions_file=Q
-python scripts/answer_activation.py --config run.toml --all --set answer.questions_file=Q
-python scripts/answer_lora.py       --config run.toml --all --set answer.questions_file=Q
+# 2. answer questions.txt and situational-questions.txt (answer.questions_files)
+python scripts/answer_weight.py     --config run.toml --all
+python scripts/answer_activation.py --config run.toml --all
+python scripts/answer_lora.py       --config run.toml --all
 python scripts/nll_weight.py        --config run.toml --all   # weight steering NLL check, with the random control
 ```
 
