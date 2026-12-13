@@ -61,11 +61,11 @@ def stat_modules(model, cfg):
   - The rank, alpha, lr and dropout default to 8, 32, 4e-4 and 0.05, all set from the config.
   - Take optional per-chunk masks. With masks, train on `main`'s (previous chunk + chunk) sequences with `labels = -100` on the context tokens, the same data view as the steering stats (default). Without masks (`--no-context`), it trains on each chunk without context (as the 50 existing adapters were).
 - **`scripts/train_lora.py`:** a thin driver in the style of `answer_*.py`.
-  - `--target` / `--all`, `--data-dir`, and the LoRA hyperparameters and seed as flags.
-  - Use `load_bundle`, for the same loader and revision check. Use each book's full train split (its full text with `--no-heldout`), with no equalizing across books.
-  - Plan: before loading the model, write `plan.json` to hold the config, the bundle's `summary.json` hash, and each book's chunk and token counts.
+  - `--run` (the run directory), `--target` / `--all`, `--data-dir`, `--heldout`, `--no-context`, and the LoRA hyperparameters and seed as flags.
+  - Use `load_memoirs`, and load the bundle's own model and revision (`summary.json`). Use each book's full text (its train split with `--heldout`), with no equalizing across books.
+  - Plan: before loading the model, write `<run>/plan.json` to hold the config, the bundle's `summary.json` hash, and each book's chunk and token counts; a resumed run must match it.
   - Per book: a fresh bf16 base, `torch.manual_seed(cfg.seed)`, gradient checkpointing, then `train_adapter`.
-  - Output to `<run>/adapters/<book>/adapter/`, which is the layout `answer_lora.py --adapters` reads, plus `training.json` with the losses. Use `RunLogger` to log.
+  - Output to `<run>/adapters/<book>/adapter/`, which is the layout `answer_lora.py --adapters` reads, plus `training.json` with the losses (in `<run>/staging/`; moved when done). Each invocation logs with `RunLogger` to `<run>/logs/`.
   - Skip books whose adapter already exists; runs can resume.
 
 ### 4. One model, revision and precision (about 20 lines)
@@ -99,7 +99,7 @@ python -m twin.memoir_prep data/memoirs
 
 # 1. fit: one frozen pass per book (stats for both steering methods), then LoRA adapters
 python scripts/answer_weight.py --all ...
-python scripts/train_lora.py --all --run-root runs/<run>
+python scripts/train_lora.py --all --run runs/<run>
 
 # 2 + 3. answer each question file, with the NLL sanity check
 python scripts/answer_weight.py     --all --questions-file Q --rho .. --alpha .. --beta ..
