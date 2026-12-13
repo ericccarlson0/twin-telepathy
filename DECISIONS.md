@@ -1,0 +1,61 @@
+# Decisions for consolidation of methods into main branch (activation steering + weight steering + LoRA)
+
+## Data view and statistics
+
+**D1. Context for each training chunk.**
+We should see the previous chunk as context as in `main` (`2ebb9e8`). To that end, we should add an option to use masked labels for LoRA (weight steering and activation steering will use statistics extracted from the same forward pass, so they will have the same context for each training chunk anyways).
+
+**D2. How the activation mean is averaged.**
+We should average over tokens (over all train tokens), not over chunks; this falls out of the shared stats for free.
+And the contrast should be each book minus the unweighted mean of the other books.
+
+**D3. Normalizing activation vectors.** 
+We should rescale each author's vector to the same size (but allow this to be configurable, toggled on or off), to the mean norm across authors at that layer.
+
+**D4. Use one setting for every target, or the best per target.**
+We should use one setting for every target; but allow a configurable sweep of layers and strengths (we are thinking of trying two-by-two: two layers, two strengths, such as L16/L24 and 3/4).
+No need to codify the picking of the best (layer, alpha) for e.g. activation steering as part of the pipeline.
+
+**D5. Numerical precision.**
+The model should be 16-bit quantized. The default should be bf16, not fp32.
+
+**D6. Input tokens for activation steering.**
+We should use the bundle's token ids directly (instead of re-tokenizing for each method).
+
+**D7. Keys.**
+We should key by book ID (not e.g. author slug).
+
+**D8. How much training data each target gets.**
+The full text (full memoir) should be used for each author. No need to "equalize across authors".
+
+## LoRA
+
+**D9. LoRA recipe defaults disagree within the branch.**
+Use *rank 8, alpha 32, lr 4e-4, dropout 0.05*, but add the hyperparameters to the pipeline config.
+
+## Answering questions
+
+**D10. Generation protocol** (this matters most for comparing methods).
+
+We should sample greedy and cut off answers at 512 new tokens. We can use the bare question for now.
+
+**D11. Question set.**
+`questions/questions.txt` (24, used in all main runs) and Nicole's 15 situational questions (DEV 10 / FINAL 5, two of the DEV questions used as "anchors" to detect collapse). And no need for a dev/test split of questions.
+
+## Evaluation
+
+**D12. Sanity check (metrics and NLL scoring protocol).**
+For the sanity-check, we should use held-out NLL, with the previous chunk as context; report the target delta, selectivity against the other books, and AUROC, compared with a random-mask control. Note that these sanity checks are not the true/primary 'evaluation' of the method; those are the questions which are answered at the end.
+
+## Infrastructure
+
+**D13. Bundle format and prep tool.**
+`memoir_prep` tokenizes from `draft.txt`, and records per-file hashes in `summary.json`.
+
+**D14. Dependencies.**
+- `peft`: a core dependency
+- The `cuda` extra (commented it out on purpose)
+
+**D15. What fitting saves, and how runs are recorded.**
+`main` (`2ebb9e8`) caches stats only, derives masks and vectors when needed, and records runs with `RunLogger` (`config.json`, `events.jsonl`, `data.json`); we should have a file for the training plan/config as well, though.
+No need to save dense weight deltas and vectors which can be re-derived when needed.
