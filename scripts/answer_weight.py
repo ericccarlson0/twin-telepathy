@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 """Answer open-ended questions (one per line in --questions-file) with each target's contrastive weight edit
-(chat template, thinking off), plus the unedited model. Writes answers.json in each target's run dir."""
+and its random-mask control (chat template, thinking off), plus the unedited model. Stats not in the cache are fit
+first (see fit_stats.py). Writes answers.json in each target's run dir."""
 import argparse
 
 from twin.experiment import WeightAnswerConfig, answer_weight_targets, load_bundle
@@ -20,6 +21,7 @@ def main():
     ap.add_argument("--rho", type=float, nargs="+", default=d.rho)
     ap.add_argument("--alpha", type=float, nargs="+", default=d.alpha)
     ap.add_argument("--beta", type=float, nargs="+", default=d.beta)
+    ap.add_argument("--no-random-control", dest="random_control", action="store_false")
     ap.add_argument("--batch-size", type=int, default=d.batch_size, help="for stats not in the cache")
     ap.add_argument("--device", default=d.device)
     ap.add_argument("--dtype", default=d.dtype, choices=["float32", "bfloat16", "float16"])
@@ -27,6 +29,7 @@ def main():
     ap.add_argument("--n", dest="n_samples", type=int, default=d.n_samples, help="answers per question")
     ap.add_argument("--max-new-tokens", type=int, default=d.max_new_tokens)
     ap.add_argument("--seed", type=int, default=d.seed)
+    ap.add_argument("--run-root", default=d.run_root)
     args = vars(ap.parse_args())
     questions = [line.strip() for line in open(args.pop("questions_file")) if line.strip()]
     all_books, targets = args.pop("all"), args.pop("target")

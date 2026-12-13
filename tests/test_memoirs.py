@@ -181,10 +181,10 @@ def test_answer_weight_targets_answers_once_unedited_and_per_edit(llama, tokeniz
     for i, run_dir in enumerate(run_dirs):
         events = [json.loads(line) for line in (run_dir / "events.jsonl").read_text().splitlines()]
         answered = [e["condition"] for e in events if e["event"] == "answered"]
-        assert answered == (["base"] if i == 0 else []) + ["rho0.1_a0.1_b0.1_contrastive"]
+        assert answered == (["base"] if i == 0 else []) + ["rho0.1_a0.1_b0.1_contrastive", "rho0.1_a0.1_b0.1_random"]
         assert next(e for e in events if e["event"] == "weights_check")["n_layers_changed"] == 0
         saved = json.loads((run_dir / "answers.json").read_text())
-        assert saved["questions"] == questions and len(saved["answers"]) == 2
+        assert saved["questions"] == questions and len(saved["answers"]) == 3
         assert all(len(a) == 2 and len(a[0]) == 2 for a in saved["answers"].values())
     batched, _ = chat_answers(llama, chat, questions, max_new_tokens=4)  # left padding changes nothing
     assert batched == [chat_answers(llama, chat, [q], max_new_tokens=4)[0][0] for q in questions]

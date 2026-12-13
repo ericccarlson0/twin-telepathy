@@ -64,13 +64,16 @@ Evaluate. etc.
 * `twin/models.py` loads HF model; finds steerable layers
 * `twin/importance.py` forward pre-hooks; computes per-input-feature `sum(x)`, `sum(x^2)` and `count`; scores
 * `twin/weight_steering.py` top-rho (topk) masks, amp/sup sets, in-place edit, random-mask control
+* `twin/activation.py` residual-stream steering vectors (book minus the other books), normalization, random-direction control
+* `twin/lora.py` trains one LoRA adapter (Q/V) per book
 * `twin/memoir_clean.py` -> a reviewed `draft.txt`
 * `twin/memoir_prep.py` `data/memoirs/<author--title>/draft.txt` -> `tokens.json`, `chunks.json` (paragraph-aware chunks of <= 512 tokens) + `summary.json` (checkpoint revision and various hashes)
 * `twin/data.py` loads the prepared data bundle
 * `twin/evaluate.py` per-chunk held-out NLL for every author, statistics (paired deltas, selectivity, AUROC, etc.)
 * `twin/survey.py` Twin-2K-500 survey text -> answer-masked training chunks + held-out question items
-* `twin/experiment.py` end-to-end pipeline over Hyperparameter Grid (rho, alpha, beta); `run_weight` (authors) and `run_survey` (Twin-2K-500 people) share `weight_sweep`
+* `twin/experiment.py` end-to-end pipeline over Hyperparameter Grid (rho, alpha, beta); `run_weight` (authors) and `run_survey` (Twin-2K-500 people) share `weight_sweep`; `fit_stats` collects the stats for both steering methods in one pass per book
 * `twin/monitor.py` | run directory: `config.json`, `events.jsonl`, per-layer JSONL, results
+* `scripts/fit_stats.py`, `scripts/train_lora.py` fit; `scripts/answer_{weight,activation,lora}.py` answer questions (`--nll` for the held-out NLL check); `scripts/nll_weight.py` weight steering's NLL sweep
 
 ## Data
 
@@ -84,7 +87,10 @@ Each memoir has a bundle, and runs will refuse a bundle whose files are not refl
 ## Artifacts
 
 - `events.jsonl`: one line per step (data sizes, stats, baseline, eval).
-- `results.json`: per config × {contrastive, `random` control}: statistics computed using NLL (paired deltas, selectivity, AUROC, etc.)
+- `results.json`: per config × {contrastive, `random` control}: statistics computed using NLL (paired deltas, selectivity, AUROC, etc.); also written by `answer_activation.py` and `answer_lora.py` with `--nll`
+- `answers.json`: `{questions, answers: {condition: [[answer]]}}`, from the `answer_*.py` scripts
+- `.cache/stats/<book>_<key>.pt`: per-book stats, keyed by the model, dtype, modules and data
+- `<run>/plan.json`, `<run>/adapters/<book>/{adapter/, training.json}`: from `train_lora.py`
 - `layers/masks_rho*.jsonl`: per layer: amp/sup counts, RMS log-ratio, etc.
 - `layers/edit_*.jsonl`: per layer
 - `nll_*.npz`: per-chunk NLLs for any further paired analysis

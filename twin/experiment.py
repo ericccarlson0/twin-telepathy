@@ -104,6 +104,13 @@ def stat_modules(model, cfg: Config) -> dict:
     return {**get_linear_layers(model, cfg.include, cfg.exclude), **residual_modules(model)}
 
 
+def fit_stats(model, tokenizer, books: dict[str, AuthorData], cfg: Config, logger: RunLogger) -> dict:
+    """Every book's stats for both steering methods: one pass over each book not in the cache."""
+    modules = stat_modules(model, cfg)
+    return {name: get_stats(model, modules, book, cfg, logger, tokenizer.pad_token_id, name)
+            for name, book in books.items()}
+
+
 def load_bundle(path: str, cfg: Config) -> tuple[dict[str, AuthorData], dict]:
     """load_memoirs, checking that the bundle was tokenized for the model being steered."""
     books, summary = load_memoirs(path, heldout=cfg.heldout)
@@ -321,18 +328,16 @@ class WeightAnswerConfig(Config):
     n_samples: int = 1  # answers per question
     do_sample: bool = False
     max_new_tokens: int = 512
-    random_control: bool = False  # not used: no random-mask answers
 
 
 def answer_weight_targets(cfg: WeightAnswerConfig, model, tokenizer, targets: list[str]) -> list[Path]:
-    """Answers to cfg.questions from the unedited model (once) and from each target's edit; no evaluation.
-    One run dir per target, with answers.json."""
+    """Answers to cfg.questions from the unedited model (once) and from each target's edit (and its random-mask
+    control); no evaluation. One run dir per target, with answers.json."""
     assert cfg.contrast == "others" and cfg.questions
     books, summary = load_bundle(cfg.data_dir, cfg)
     missing = [target for target in targets if target not in books]
     assert targets and not missing, f"targets not in {cfg.data_dir}: {missing[:5]}"
     layers = get_linear_layers(model, cfg.include, cfg.exclude)
-    modules = stat_modules(model, cfg)
     stats: dict[str, ActivationStats] = {}
     pool: StatsPool | None = None
     base = None
@@ -350,10 +355,8 @@ def answer_weight_targets(cfg: WeightAnswerConfig, model, tokenizer, targets: li
         logger = RunLogger(cfg.run_root, _slug(f"weight_answers_{target}"), asdict(tcfg))
         logger.save_json("data.json", {"data_dir": cfg.data_dir, "summary_sha256": _summary_sha256(cfg.data_dir),
                                        **summary})
-        for name in books:
-            if name not in stats:
-                stats[name] = get_stats(model, modules, books[name], tcfg, logger, tokenizer.pad_token_id, name)
         if pool is None:
+            stats = fit_stats(model, tokenizer, books, cfg, logger)
             pool = StatsPool(stats.values(), cfg.pool)
         pos = stats[target]
         neg = pool.without(pos)
@@ -363,17 +366,20 @@ def answer_weight_targets(cfg: WeightAnswerConfig, model, tokenizer, targets: li
         answers = {"base": base}
         for rho in cfg.rho:
             masks, _ = compute_masks(layers, pos, neg, rho, None, cfg.standardize)
+            random_masks = random_masks_like(layers, masks, cfg.seed) if cfg.random_control else None
             release_memory()
+            variants = [("contrastive", masks)] + ([("random", random_masks)] if random_masks else [])
             for alpha, beta in itertools.product(cfg.alpha, cfg.beta):
-                condition = f"rho{rho:g}_a{alpha:g}_b{beta:g}_contrastive"
-                edit_rec = apply_edit(layers, masks, alpha, beta)
-                try:
-                    answers[condition] = answer(logger, condition)
-                finally:
-                    edit_rec.revert()
-                    del edit_rec
-                    release_memory()
-            del masks
+                for kind, variant_masks in variants:
+                    condition = f"rho{rho:g}_a{alpha:g}_b{beta:g}_{kind}"
+                    edit_rec = apply_edit(layers, variant_masks, alpha, beta)
+                    try:
+                        answers[condition] = answer(logger, condition)
+                    finally:
+                        edit_rec.revert()
+                        del edit_rec
+                        release_memory()
+            del masks, random_masks
         changed = [name for name, value in weights_checksum(layers).items() if value != checksum[name]]
         logger.log("weights_check", n_layers_changed=len(changed), changed=changed[:5])
         if changed:

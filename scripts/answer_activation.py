@@ -1,11 +1,11 @@
 #!/usr/bin/env python
-"""Answer open-ended questions (one per line in --questions-file) with each target's activation steering vector added
-at each --layer and --strength (chat template, thinking off), plus the unsteered model. A target's vector is its mean
-residual stream over its train chunks minus the unweighted mean over the other books in --data-dir (stats are cached),
-rescaled to the mean norm over books (unless --no-normalize); --vecs uses precomputed vectors instead. Each condition
-is also answered with a random direction of the same norm (the control). Writes answers.json in each target's run
-dir, and with --nll (and --heldout) results.json: every book's held-out NLL under each condition, against the
-unsteered model."""
+"""Answer open-ended questions (one per line in --questions-file) with each target's activation steering vector added at
+each --layer and --strength (chat template, thinking off), plus the unsteered model. A target's vector is its mean
+residual stream over its train chunks minus the unweighted mean over the other books in --data-dir (stats not in the
+cache are fit first; see fit_stats.py), rescaled to the mean norm over books (unless --no-normalize); --vecs uses
+precomputed vectors instead. Each condition is also answered with a random direction of the same norm (the control).
+Writes answers.json in each target's run dir, and with --nll (and --heldout) results.json: every book's held-out NLL
+under each condition, against the unsteered model."""
 import argparse
 import itertools
 
@@ -13,7 +13,7 @@ import torch
 
 from twin.activation import normalize_vectors, random_like, steer, steering_vectors
 from twin.evaluate import chat_answers, compare
-from twin.experiment import Config, _slug, _summary_sha256, evaluate_heldout, get_stats, load_bundle, stat_modules
+from twin.experiment import Config, _slug, _summary_sha256, evaluate_heldout, fit_stats, load_bundle
 from twin.models import load_model, release_memory
 from twin.monitor import RunLogger
 
@@ -56,7 +56,6 @@ def main():
     targets = sorted(books) if args.all else args.target
     missing = [t for t in targets if t not in books]
     assert targets and not missing, f"targets not in {cfg.data_dir}: {missing[:5]}"
-    modules = stat_modules(model, cfg)
     given = torch.load(args.vecs, weights_only=True) if args.vecs else None
     if given is not None and args.normalize:
         given = {L: normalize_vectors(v) for L, v in given.items()}
@@ -86,7 +85,7 @@ def main():
             logger.log("vectors", source=args.vecs, norms={L: v.norm().item() for L, v in vecs.items()})
         else:
             if all_vecs is None:
-                stats = {b: get_stats(model, modules, books[b], cfg, logger, tok.pad_token_id, b) for b in books}
+                stats = fit_stats(model, tok, books, cfg, logger)
                 all_vecs = {L: steering_vectors(stats, L, args.normalize) for L in args.layer}
                 del stats
             vecs = {L: all_vecs[L][t] for L in args.layer}

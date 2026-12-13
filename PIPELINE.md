@@ -98,7 +98,7 @@ In every case, the held-out chunks of every book are scored with the previous ch
 python -m twin.memoir_prep data/memoirs
 
 # 1. fit: one frozen pass per book (stats for both steering methods), then LoRA adapters
-python scripts/answer_weight.py --all ...
+python scripts/fit_stats.py
 python scripts/train_lora.py --all --run runs/<run>
 
 # 2 + 3. answer each question file, with the NLL sanity check
