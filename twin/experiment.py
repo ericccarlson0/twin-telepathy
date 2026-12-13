@@ -114,6 +114,12 @@ def load_bundle(path: str, cfg: Config) -> tuple[dict[str, AuthorData], dict]:
     return books, summary
 
 
+def evaluate_heldout(model, books: dict[str, AuthorData], batch_size: int, pad_id: int, tag: str = "") -> dict:
+    """NLL of every book's held-out chunks, each in the context of the previous chunk."""
+    return evaluate_authors(model, {n: b.heldout for n, b in books.items()}, batch_size, pad_id, tag,
+                            {n: b.heldout_masks for n, b in books.items()})
+
+
 def _summary_sha256(path: str) -> str:
     return hashlib.sha256((Path(path) / "summary.json").read_bytes()).hexdigest()
 

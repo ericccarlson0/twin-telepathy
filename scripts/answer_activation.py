@@ -4,15 +4,16 @@ at each --layer and --strength (chat template, thinking off), plus the unsteered
 residual stream over its train chunks minus the unweighted mean over the other books in --data-dir (stats are cached),
 rescaled to the mean norm over books (unless --no-normalize); --vecs uses precomputed vectors instead. Each condition
 is also answered with a random direction of the same norm (the control). Writes answers.json in each target's run
-dir."""
+dir, and with --nll (and --heldout) results.json: every book's held-out NLL under each condition, against the
+unsteered model."""
 import argparse
 import itertools
 
 import torch
 
 from twin.activation import normalize_vectors, random_like, steer, steering_vectors
-from twin.evaluate import chat_answers
-from twin.experiment import Config, _slug, _summary_sha256, get_stats, load_bundle, stat_modules
+from twin.evaluate import chat_answers, compare
+from twin.experiment import Config, _slug, _summary_sha256, evaluate_heldout, get_stats, load_bundle, stat_modules
 from twin.models import load_model, release_memory
 from twin.monitor import RunLogger
 
@@ -32,7 +33,9 @@ def main():
     ap.add_argument("--model", default=d.model)
     ap.add_argument("--data-dir", default=d.data_dir)
     ap.add_argument("--heldout", action="store_true", help="fit on the train split only (else the full text)")
+    ap.add_argument("--nll", action="store_true", help="the NLL sanity check (needs --heldout)")
     ap.add_argument("--batch-size", type=int, default=d.batch_size, help="for stats not in the cache")
+    ap.add_argument("--eval-batch-size", type=int, default=d.eval_batch_size)
     ap.add_argument("--device", default=d.device)
     ap.add_argument("--dtype", default=d.dtype, choices=["float32", "bfloat16", "float16"])
     ap.add_argument("--sample", dest="do_sample", action="store_true", help="sample (else greedy)")
@@ -43,6 +46,7 @@ def main():
     args = ap.parse_args()
     assert args.target or args.all, "--target or --all is required"
     assert args.do_sample or args.n_samples == 1, "--n > 1 needs --sample"
+    assert args.heldout or not args.nll, "--nll needs --heldout"
     questions = [line.strip() for line in open(args.questions_file) if line.strip()]
     cfg = Config(model=args.model, data_dir=args.data_dir, heldout=args.heldout, batch_size=args.batch_size,
                  device=args.device, dtype=args.dtype, seed=args.seed, run_root=args.run_root)
@@ -63,7 +67,13 @@ def main():
         release_memory()
         return answers, n_truncated
 
+    def evaluate(tag):
+        nll = evaluate_heldout(model, books, args.eval_batch_size, tok.pad_token_id, tag)
+        release_memory()
+        return nll
+
     base, base_truncated = answer()
+    base_nll = evaluate(":base") if args.nll else None
     all_vecs = None
     for t in targets:
         logger = RunLogger(cfg.run_root, _slug(f"activation_answers_{t}"),
@@ -84,13 +94,20 @@ def main():
         variants = [("contrastive", vecs)]
         if args.random_control:
             variants.append(("random", {L: random_like(v, args.seed, t, L) for L, v in vecs.items()}))
-        answers = {"base": base}
+        answers, results = {"base": base}, []
         for L, s in itertools.product(args.layer, args.strength):
             for kind, variant_vecs in variants:
                 condition = f"L{L}_s{s:g}_{kind}"
                 with steer(model, L, variant_vecs[L], s):
                     answers[condition], n_truncated = answer()
-                logger.log("answered", condition=condition, n_truncated=n_truncated)
+                    logger.log("answered", condition=condition, n_truncated=n_truncated)
+                    if args.nll:
+                        cmp = compare(base_nll, evaluate(f":{condition}"), t)
+                        results.append({"condition": condition, "layer": L, "strength": s, "vector": kind, **cmp})
+                        logger.log("eval", condition=condition, target_delta=cmp["target_delta"],
+                                   other_delta=cmp["other_delta_mean"], selectivity=cmp["selectivity"],
+                                   auroc=cmp["auroc"])
+                        logger.save_json("results.json", results)
         logger.save_json("answers.json", {"questions": questions, "answers": answers})
         logger.log("done", run_dir=str(logger.dir))
         logger.close()

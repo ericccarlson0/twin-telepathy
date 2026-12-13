@@ -81,7 +81,7 @@ def stat_modules(model, cfg):
 
 `evaluate_authors` and `compare` work on any model.
 - **Activation Steering:** evaluate for each layer-by-strength.
-- **LoRA:** evaluate the `PeftModel` (and no random control).
+- **LoRA:** evaluate the `PeftModel` (and no random control); the adapters' `plan.json` must show they were trained with `--heldout` on the same bundle.
 
 In every case, the held-out chunks of every book are scored with the previous chunk as context, against the same unedited baseline (which is evaluated once). Output the same `results.json` rows as weight steering (target delta, selectivity against the other books, AUROC, one row per condition and control). `--nll` flag on `answer_activation.py` and `answer_lora.py`.
 

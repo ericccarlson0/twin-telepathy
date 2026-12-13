@@ -2,9 +2,11 @@ import pytest
 import torch
 
 from conftest import random_chunks
+from test_memoirs import _bundle
 from twin.activation import normalize_vectors, random_like, residual_modules, steer, steering_vectors
-from twin.data import make_batches
-from twin.experiment import Config, stat_modules
+from twin.data import load_memoirs, make_batches
+from twin.evaluate import compare
+from twin.experiment import Config, evaluate_heldout, stat_modules
 from twin.importance import ActivationStats, collect_activation_stats
 from twin.models import get_linear_layers
 
@@ -69,3 +71,13 @@ def test_random_control_has_the_norm_and_is_seeded_per_book_and_layer():
     assert r.norm().item() == pytest.approx(5.0)
     assert torch.equal(r, random_like(vec, 0, "a", 16))
     assert not torch.equal(r, random_like(vec, 0, "b", 16)) and not torch.equal(r, random_like(vec, 0, "a", 24))
+
+
+def test_heldout_nll_is_unchanged_by_a_zero_vector_and_changed_by_steering(llama, tmp_path):
+    _bundle(tmp_path, ["a--one", "b--two"])
+    books, _ = load_memoirs(tmp_path)
+    base = evaluate_heldout(llama, books, 2, 257)
+    with steer(llama, 0, torch.zeros(llama.config.hidden_size), 3.0):
+        assert compare(base, evaluate_heldout(llama, books, 2, 257), "a--one")["target_delta"] == 0
+    with steer(llama, 0, torch.randn(llama.config.hidden_size), 3.0):
+        assert compare(base, evaluate_heldout(llama, books, 2, 257), "a--one")["target_delta"] != 0
