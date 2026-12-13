@@ -1,8 +1,10 @@
 #!/usr/bin/env python
+"""weight steering on memoir targets: edit, held-out NLL against the unedited model and the random-mask control,
+revert (over the rho / alpha / beta grid)."""
 import argparse
 import dataclasses
 
-from twin.experiment import Config, load_bundle, run_targets
+from twin.experiment import Config, load_bundle, run_weight_targets
 from twin.models import load_model
 
 
@@ -39,7 +41,7 @@ def main():
     model, tok = load_model(cfg.model, cfg.device, cfg.dtype, cfg.device_map)
     if all_books:
         targets = sorted(load_bundle(cfg.data_dir, cfg)[0])
-    for run_dir in run_targets(cfg, model, tok, targets):
+    for run_dir in run_weight_targets(cfg, model, tok, targets):
         print("run dir:", run_dir)
 
 

@@ -4,7 +4,7 @@ import torch
 from conftest import snapshot_weights, weights_equal
 from twin.importance import ActivationStats
 from twin.models import get_linear_layers, input_axis
-from twin.steering import (apply_edit, compute_masks, random_masks_like, top_fraction_indices,
+from twin.weight_steering import (apply_edit, compute_masks, random_masks_like, top_fraction_indices,
                            top_fraction_mask)
 
 

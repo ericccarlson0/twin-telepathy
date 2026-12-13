@@ -1,14 +1,14 @@
 #!/usr/bin/env python
-"""Answer open-ended questions (one per line in --questions-file) as each target's twin (chat template, thinking off),
-plus the unedited model. Writes answers.json in each target's run dir."""
+"""Answer open-ended questions (one per line in --questions-file) with each target's contrastive weight edit
+(chat template, thinking off), plus the unedited model. Writes answers.json in each target's run dir."""
 import argparse
 
-from twin.experiment import AnswerConfig, answer_targets, load_bundle
+from twin.experiment import WeightAnswerConfig, answer_weight_targets, load_bundle
 from twin.models import load_model
 
 
 def main():
-    d = AnswerConfig()
+    d = WeightAnswerConfig()
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--questions-file", required=True)
     ap.add_argument("--target", nargs="+", default=[], help="book ID(s) (author--title) in --data-dir")
@@ -29,13 +29,13 @@ def main():
     args = vars(ap.parse_args())
     questions = [line.strip() for line in open(args.pop("questions_file")) if line.strip()]
     all_books, targets = args.pop("all"), args.pop("target")
-    cfg = AnswerConfig(questions=questions, **args)
+    cfg = WeightAnswerConfig(questions=questions, **args)
     assert targets or all_books, "--target or --all is required"
     assert cfg.do_sample or cfg.n_samples == 1, "--n > 1 needs --sample"
     model, tok = load_model(cfg.model, cfg.device, cfg.dtype)
     if all_books:
         targets = sorted(load_bundle(cfg.data_dir, cfg)[0])
-    for run_dir in answer_targets(cfg, model, tok, targets):
+    for run_dir in answer_weight_targets(cfg, model, tok, targets):
         print("run dir:", run_dir)
 
 

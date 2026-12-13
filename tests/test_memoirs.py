@@ -88,14 +88,14 @@ def test_chunk_nll_scores_only_masked_tokens(llama):
 
 
 def test_run_on_memoir_bundle(llama, tokenizer, tmp_path):
-    from twin.experiment import Config, run
+    from twin.experiment import Config, run_weight
 
     model_dir = tmp_path / "model"
     model_dir.mkdir()
     _bundle(tmp_path / "memoirs", ["a--one", "b--two", "c--three"], checkpoint=str(model_dir), revision="local")
     cfg = Config(model=str(model_dir), data_dir=str(tmp_path / "memoirs"), target="b--two", batch_size=2,
                  rho=[0.1], run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
-    run_dir = run(cfg, llama, tokenizer)
+    run_dir = run_weight(cfg, llama, tokenizer)
     results = json.loads((run_dir / "results.json").read_text())
     books, _ = load_memoirs(tmp_path / "memoirs")
     per_author = results[0]["per_author"]
@@ -103,7 +103,7 @@ def test_run_on_memoir_bundle(llama, tokenizer, tmp_path):
     assert json.loads((run_dir / "data.json").read_text())["books"][1]["id"] == "b--two"
 
     with pytest.raises(ValueError, match="tokenized for"):
-        run(Config(**{**cfg.__dict__, "model": str(tmp_path)}), llama, tokenizer)
+        run_weight(Config(**{**cfg.__dict__, "model": str(tmp_path)}), llama, tokenizer)
 
 
 def test_run_targets_matches_single_runs_and_scores_baseline_once(llama, tokenizer, tmp_path, monkeypatch):
@@ -118,7 +118,7 @@ def test_run_targets_matches_single_runs_and_scores_baseline_once(llama, tokeniz
     tags = []
     evaluate_authors = ex.evaluate_authors
     monkeypatch.setattr(ex, "evaluate_authors", lambda *a, tag="", **k: tags.append(tag) or evaluate_authors(*a, tag=tag, **k))
-    many = ex.run_targets(cfg, llama, tokenizer, ["a--one", "c--three"])
+    many = ex.run_weight_targets(cfg, llama, tokenizer, ["a--one", "c--three"])
     assert tags.count(":base") == 1 and tags.count(":recheck") == 1
     for i, (run_dir, target) in enumerate(zip(many, ["a--one", "c--three"])):
         events = [json.loads(line) for line in (run_dir / "events.jsonl").read_text().splitlines()]
@@ -129,7 +129,7 @@ def test_run_targets_matches_single_runs_and_scores_baseline_once(llama, tokeniz
         if i == 0:
             check = kinds["contrast_check"]
             assert check["counts_equal"] and check["max_rel_diff_mean"] < 1e-10
-        single = ex.run(ex.Config(**{**cfg.__dict__, "target": target}), llama, tokenizer)
+        single = ex.run_weight(ex.Config(**{**cfg.__dict__, "target": target}), llama, tokenizer)
         assert (json.loads((run_dir / "results.json").read_text())
                 == json.loads((single / "results.json").read_text()))
         assert (json.loads((run_dir / "generations.json").read_text())
@@ -151,7 +151,7 @@ def test_weights_checksum_detects_an_unreverted_edit(llama):
     assert weights_checksum(layers) == before
 
 
-def test_answer_targets_answers_once_unedited_and_per_edit(llama, tokenizer, tmp_path):
+def test_answer_weight_targets_answers_once_unedited_and_per_edit(llama, tokenizer, tmp_path):
     import twin.experiment as ex
     from twin.evaluate import chat_answers
 
@@ -164,10 +164,10 @@ def test_answer_targets_answers_once_unedited_and_per_edit(llama, tokenizer, tmp
     model_dir.mkdir()
     _bundle(tmp_path / "memoirs", ["a--one", "b--two", "c--three"], checkpoint=str(model_dir), revision="local")
     questions = ["Who?", "Why did you leave home?"]
-    cfg = ex.AnswerConfig(model=str(model_dir), data_dir=str(tmp_path / "memoirs"), batch_size=2, rho=[0.1],
-                          alpha=[0.1], beta=[0.1], questions=questions, max_new_tokens=4, n_samples=2,
-                          do_sample=True, run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
-    run_dirs = ex.answer_targets(cfg, llama, chat, ["a--one", "c--three"])
+    cfg = ex.WeightAnswerConfig(model=str(model_dir), data_dir=str(tmp_path / "memoirs"), batch_size=2, rho=[0.1],
+                                alpha=[0.1], beta=[0.1], questions=questions, max_new_tokens=4, n_samples=2,
+                                do_sample=True, run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
+    run_dirs = ex.answer_weight_targets(cfg, llama, chat, ["a--one", "c--three"])
     for i, run_dir in enumerate(run_dirs):
         events = [json.loads(line) for line in (run_dir / "events.jsonl").read_text().splitlines()]
         answered = [e["condition"] for e in events if e["event"] == "answered"]

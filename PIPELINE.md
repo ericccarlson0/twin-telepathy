@@ -20,8 +20,8 @@ There are two data modes:
 |---|---|---|---|
 | Data | `twin.memoir_prep` to `data/memoirs`; `twin.data.load_memoirs` | same | same |
 | Fit | `get_stats` on the linear-layer inputs, cached per book | `get_stats` on the residual stream (`residual_modules`), cached per book, in a **separate pass** | **none** (training is on the branch only) |
-| Answer | `scripts/answer_questions.py` | `scripts/answer_activation.py` | `scripts/answer_lora.py` (base model and revision hard-coded) |
-| NLL sanity check | `scripts/run_experiment.py` | none | none |
+| Answer | `scripts/answer_weight.py` | `scripts/answer_activation.py` | `scripts/answer_lora.py` (base model and revision hard-coded) |
+| NLL sanity check | `scripts/nll_weight.py` | none | none |
 
 All three answer scripts already write the same format to `runs/<prefix>_<book>/answers.json`: `{questions, answers: {condition: [[str]]}}`; their defaults already match the protocol (greedy decoding, at most 512 new tokens, the bare question in the chat template with thinking off).
 
@@ -43,7 +43,7 @@ def stat_modules(model, cfg):
     return {**get_linear_layers(model, cfg.include, cfg.exclude), **residual_modules(model)}
 ```
 
-- `get_stats(model, stat_modules(model, cfg), book, ...)` replaces the separate calls in `run_targets`, `answer_targets` and `answer_activation.py`; one cache file per book.
+- `get_stats(model, stat_modules(model, cfg), book, ...)` replaces the separate calls in `run_weight_targets`, `answer_weight_targets` and `answer_activation.py`; one cache file per book.
 - `compute_masks` iterates over the linear `layers` it is given; it ignores the extra `resid.*` keys.
 - Stats come from the bundle's token ids. Each train chunk is read with the previous chunk as context, and the context tokens are masked out of the stats. The means are over tokens.
 - The Twin-2K survey path keeps linear-only stats.
@@ -98,17 +98,17 @@ In every case, the held-out chunks of every book are scored with the previous ch
 python -m twin.memoir_prep data/memoirs
 
 # 1. fit: one frozen pass per book (stats for both steering methods), then LoRA adapters
-python scripts/answer_questions.py --all ...
+python scripts/answer_weight.py --all ...
 python scripts/train_lora.py --all --run-root runs/<run>
 
 # 2 + 3. answer each question file, with the NLL sanity check
-python scripts/answer_questions.py  --all --questions-file Q --rho .. --alpha .. --beta ..
+python scripts/answer_weight.py     --all --questions-file Q --rho .. --alpha .. --beta ..
 python scripts/answer_activation.py --all --questions-file Q --layer 16 24 --strength 3 4 --nll
 python scripts/answer_lora.py       --all --questions-file Q --adapters runs/<run>/adapters --nll
-python scripts/run_experiment.py    --all ...         # weight steering NLL check, with the random control
+python scripts/nll_weight.py        --all ...         # weight steering NLL check, with the random control
 ```
 
-For the final interventions, run the fit and answer steps with `--no-heldout` and without `--nll` / `run_experiment.py`.
+For the final interventions, run the fit and answer steps with `--no-heldout` and without `--nll` / `nll_weight.py`.
 
 Fitting costs, per book, one no-grad pass over the train split (shared by both steering methods) and one LoRA training pass. The masks and vectors are derived from the cached stats at answer time.
 

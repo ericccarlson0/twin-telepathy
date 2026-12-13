@@ -63,20 +63,20 @@ Evaluate. etc.
 
 * `twin/models.py` loads HF model; finds steerable layers
 * `twin/importance.py` forward pre-hooks; computes per-input-feature `sum(x)`, `sum(x^2)` and `count`; scores
-* `twin/steering.py` top-rho (topk) masks, amp/sup sets, in-place edit, random-mask control
+* `twin/weight_steering.py` top-rho (topk) masks, amp/sup sets, in-place edit, random-mask control
 * `twin/memoir_clean.py` -> a reviewed `draft.txt`
 * `twin/memoir_prep.py` `data/memoirs/<author--title>/draft.txt` -> `tokens.json`, `chunks.json` (paragraph-aware chunks of <= 512 tokens) + `summary.json` (checkpoint revision and various hashes)
 * `twin/data.py` loads the prepared data bundle
 * `twin/evaluate.py` per-chunk held-out NLL for every author, statistics (paired deltas, selectivity, AUROC, etc.)
 * `twin/survey.py` Twin-2K-500 survey text -> answer-masked training chunks + held-out question items
-* `twin/experiment.py` end-to-end pipeline over Hyperparameter Grid (rho, alpha, beta); `run` (authors) and `run_survey` (Twin-2K-500 people) share `sweep`
+* `twin/experiment.py` end-to-end pipeline over Hyperparameter Grid (rho, alpha, beta); `run_weight` (authors) and `run_survey` (Twin-2K-500 people) share `weight_sweep`
 * `twin/monitor.py` | run directory: `config.json`, `events.jsonl`, per-layer JSONL, results
 
 ## Data
 
 ```
 python -m twin.memoir_prep data/memoirs
-python scripts/run_experiment.py --target benjamin-franklin--the-autobiography-of-benjamin-franklin
+python scripts/nll_weight.py --target benjamin-franklin--the-autobiography-of-benjamin-franklin
 ```
 
 Each memoir has a bundle, and runs will refuse a bundle whose files are not reflected in `summary.json`; `data.json` in the run directory records the hashes of the bundle.

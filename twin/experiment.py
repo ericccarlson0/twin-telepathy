@@ -26,7 +26,7 @@ from .evaluate import chat_answers, compare, compare_acc, evaluate_authors, eval
 from .importance import ActivationStats, StatsPool, collect_activation_stats, combine_stats
 from .models import DEFAULT_EXCLUDE, get_linear_layers, model_revision, release_memory, weights_checksum
 from .monitor import RunLogger
-from .steering import apply_edit, compute_masks, random_masks_like
+from .weight_steering import apply_edit, compute_masks, random_masks_like
 from .survey import build_person_data, question_prompts
 
 
@@ -120,12 +120,12 @@ class Baseline:
     target: str
 
 
-def run(cfg: Config, model, tokenizer, books: dict[str, AuthorData] | None = None) -> Path:
-    return run_targets(cfg, model, tokenizer, [cfg.target], books)[0]
+def run_weight(cfg: Config, model, tokenizer, books: dict[str, AuthorData] | None = None) -> Path:
+    return run_weight_targets(cfg, model, tokenizer, [cfg.target], books)[0]
 
 
-def run_targets(cfg: Config, model, tokenizer, targets: list[str],
-                books: dict[str, AuthorData] | None = None) -> list[Path]:
+def run_weight_targets(cfg: Config, model, tokenizer, targets: list[str],
+                       books: dict[str, AuthorData] | None = None) -> list[Path]:
     """Memoirs: stats on every train chunk (in the context of the previous chunk); NLL on every test chunk.
     With several targets in one process, the bundle is loaded, stats are collected (or read from the cache) for all
     targets, and the unedited model is evaluated once.
@@ -159,7 +159,7 @@ def run_targets(cfg: Config, model, tokenizer, targets: list[str],
         tcfg = replace(cfg, target=target)
         torch.manual_seed(cfg.seed)
         assert target in heldout, f"{target} has no held-out chunks"
-        logger = RunLogger(cfg.run_root, _slug(target), asdict(tcfg))
+        logger = RunLogger(cfg.run_root, _slug(f"weight_nll_{target}"), asdict(tcfg))
         logger.log("layers", n_layers=len(layers), n_params_steerable=n_params_steerable,
                    n_params_total=n_params_total)
 
@@ -208,15 +208,15 @@ def run_targets(cfg: Config, model, tokenizer, targets: list[str],
                 if cfg.gen_prompts else {}
             baseline = Baseline(nll, acc, gens, target)
             release_memory()
-        sweep(tcfg, logger, model, tokenizer, layers, pos, neg, evaluate, baseline=baseline,
-              recheck=i == len(targets) - 1)
+        weight_sweep(tcfg, logger, model, tokenizer, layers, pos, neg, evaluate, baseline=baseline,
+                     recheck=i == len(targets) - 1)
         run_dirs.append(logger.dir)
     return run_dirs
 
 
-def sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: ActivationStats,
-          neg: ActivationStats, evaluate, ref: ActivationStats | None = None, baseline: Baseline | None = None,
-          recheck: bool = True) -> list[dict]:
+def weight_sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: ActivationStats,
+                 neg: ActivationStats, evaluate, ref: ActivationStats | None = None, baseline: Baseline | None = None,
+                 recheck: bool = True) -> list[dict]:
     """Edit + Evaluate + Revert.
     `baseline`: the unedited model's evaluation, if already computed."""
     checksum = weights_checksum(layers)
@@ -301,7 +301,7 @@ def sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: Activat
 
 
 @dataclass
-class AnswerConfig(Config):
+class WeightAnswerConfig(Config):
     questions: list[str] = field(default_factory=list)
     n_samples: int = 1  # answers per question
     do_sample: bool = False
@@ -309,7 +309,7 @@ class AnswerConfig(Config):
     random_control: bool = False  # not used: no random-mask answers
 
 
-def answer_targets(cfg: AnswerConfig, model, tokenizer, targets: list[str]) -> list[Path]:
+def answer_weight_targets(cfg: WeightAnswerConfig, model, tokenizer, targets: list[str]) -> list[Path]:
     """Answers to cfg.questions from the unedited model (once) and from each target's edit; no evaluation.
     One run dir per target, with answers.json."""
     assert cfg.contrast == "others" and cfg.questions
@@ -331,7 +331,7 @@ def answer_targets(cfg: AnswerConfig, model, tokenizer, targets: list[str]) -> l
     run_dirs = []
     for target in targets:
         tcfg = replace(cfg, target=target)
-        logger = RunLogger(cfg.run_root, _slug(f"answers_{target}"), asdict(tcfg))
+        logger = RunLogger(cfg.run_root, _slug(f"weight_answers_{target}"), asdict(tcfg))
         logger.save_json("data.json", {"data_dir": cfg.data_dir, "summary_sha256": _summary_sha256(cfg.data_dir),
                                        **summary})
         for name in books:
@@ -497,6 +497,6 @@ def run_survey_targets(cfg: SurveyConfig, model, tokenizer, targets: list[str],
             release_memory()
             logger.log("ref_stats", n_prompts=len(prompts), n_tokens=ref.n_tokens)
 
-        sweep(tcfg, logger, model, tokenizer, layers, pos, neg, evaluate, ref)
+        weight_sweep(tcfg, logger, model, tokenizer, layers, pos, neg, evaluate, ref)
         run_dirs.append(logger.dir)
     return run_dirs
