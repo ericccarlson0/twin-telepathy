@@ -10,4 +10,4 @@ The registering commit adds the entry (`git log --diff-filter=A -- experiments/<
 | ID | Status | Targets | Notes |
 |---|---|---|---|
 | [timing1](experiments/timing1/README.md) | EXPLORATORY | 2 books (smallest, largest) | check time + memory per step, to estimate the full run |
-| [pipeline1](experiments/pipeline1/README.md) | REGISTERED | all 50 books | the first full run (all three methods) |
+| [pipeline1](experiments/pipeline1/README.md) | COMPLETE | all 50 books | the first full run (all three methods) |
