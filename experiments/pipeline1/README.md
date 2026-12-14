@@ -9,7 +9,7 @@ mkdir -p runs/pipeline1 && scripts/pipeline.sh experiments/pipeline1/run.toml --
   2>&1 | tee runs/pipeline1/pipeline.log
 ```
 
-**Outputs:** `runs/pipeline1/` (each run dir's `config.json` records the full config, the commit, the GPUs and the library versions; `events.jsonl` the times and peak GPU memory).
+**Outputs:** `runs/pipeline1/`, kept in `gs://e4705-twin-results/runs/pipeline1/` (each run dir's `config.json` records the full config, the commit, the GPUs and the library versions; `events.jsonl` the times and peak GPU memory).
 
 ## Costs
 
@@ -20,5 +20,5 @@ Ran 2026-12-14 at `93d0e12` on GCP VM `e4705-twin-northamerica-northeast2` (nort
 | fit_stats (all 50 books, from the cache) | 0:25 | 7.5 / 7.5 GB |
 | train_lora (50 adapters) | 2:44:13 | 9.5 / 21.8 GB |
 | answer_weight (base, random once, 50 × contrastive) | 1:21:40 | 15.2 / 21.8 GB |
-| answer_activation (50 × base, 4 random once, 50 × 4 contrastive) | 5:01:52 | 13.4 / 21.8 GB |
-| answer_lora (50 × base, 50 × adapter) | 1:24:06 | 13.4 / 21.8 GB |
+| answer_activation (base, 4 random once, 50 × 4 contrastive) | 5:01:52 | 13.4 / 21.8 GB |
+| answer_lora (base, 50 × adapter) | 1:24:06 | 13.4 / 21.8 GB |

@@ -7,6 +7,8 @@ Each experiment is registered (committed) as `experiments/<id>/`:
 
 The registering commit adds the entry (`git log --diff-filter=A -- experiments/<id>`). The run dir under `runs/<id>/` records the full config, the commit, the GPUs and the `torch` / `transformers` / `peft` versions in its `config.json`.
 
+A full experiment's `runs/<id>/` is kept in `gs://e4705-twin-results/runs/<id>/` (upload: `gcloud storage rsync -r runs/<id> gs://e4705-twin-results/runs/<id>`; download: `gcloud storage rsync -r gs://e4705-twin-results/runs/<id> runs/<id>`).
+
 | ID | Status | Targets | Notes |
 |---|---|---|---|
 | [timing1](experiments/timing1/README.md) | EXPLORATORY | 2 books (smallest, largest) | check time + memory per step, to estimate the full run |
