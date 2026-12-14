@@ -8,6 +8,7 @@ import platform
 import subprocess
 import sys
 import time
+from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
@@ -53,8 +54,10 @@ class RunLogger:
         self.t0 = time.time()
         import torch
 
+        gpus = [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]
         meta = {"argv": sys.argv, "git": _git_rev(), "python": sys.version.split()[0],
-                "torch": torch.__version__, "platform": platform.platform()}
+                "torch": torch.__version__, "transformers": version("transformers"), "peft": version("peft"),
+                "platform": platform.platform(), "gpus": gpus, "cuda": torch.version.cuda}
         self.save_json("config.json", {"config": config, "meta": meta})
         self._events = open(self.dir / "events.jsonl", "a")
 
@@ -82,4 +85,9 @@ class RunLogger:
         return p
 
     def close(self) -> None:
+        import torch
+
+        if torch.cuda.is_available():
+            self.log("gpu_memory", max_allocated_gb=torch.cuda.max_memory_allocated() / 2**30,
+                     max_reserved_gb=torch.cuda.max_memory_reserved() / 2**30)
         self._events.close()

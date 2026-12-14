@@ -75,6 +75,7 @@ Evaluate. etc.
 * `twin/experiment.py` end-to-end pipeline over Hyperparameter Grid (rho, alpha, beta); `run_weight` (authors) and `run_survey` (Twin-2K-500 people) share `weight_sweep`; `fit_stats` collects the stats for both steering methods in one pass per book
 * `twin/monitor.py` | run directory: `config.json`, `events.jsonl`, per-layer JSONL, results
 * `scripts/fit_stats.py`, `scripts/train_lora.py` fit; `scripts/answer_{weight,activation,lora}.py` answer questions (`answer.nll` for the held-out NLL check); all take `--config` and `--set`; `scripts/nll_weight.py` weight steering's NLL sweep
+* `scripts/pipeline.sh` the full pipeline (1. fit 2. answer; all three methods) for one config; experiments are registered in `EXPERIMENTS.md` (`experiments/<id>/`)
 
 ## Data
 
