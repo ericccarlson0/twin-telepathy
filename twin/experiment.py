@@ -20,8 +20,9 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from peft import PeftModel
 
-from .activation import residual_modules
+from .activation import normalize_vectors, random_like, residual_modules, steer, steering_vectors
 from .config import Config
 from .data import AuthorData, load_corpus, load_memoirs, make_batches, n_batches
 from .evaluate import chat_answers, compare, compare_acc, evaluate_authors, evaluate_items, generate
@@ -314,10 +315,19 @@ def weight_sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: 
     return results
 
 
-def answer_weight_targets(cfg: Config, model, tokenizer, targets: list[str], questions: list[str]) -> list[Path]:
-    """Answers to the questions from the unedited model (once) and from each target's edit, and from the random-mask
-    control (built from the first target's mask counts, answered once and reused for every target); no evaluation.
-    One run dir per target, with answers.json."""
+def answer_questions(cfg: Config, model, tokenizer, questions: list[str]) -> tuple[list, int]:
+    """(answers, n_truncated) with the answer settings (chat template, thinking off)."""
+    answers, n_truncated = chat_answers(model, tokenizer, questions, cfg.answer.n_samples, cfg.answer.max_new_tokens,
+                                        cfg.answer.do_sample, cfg.seed)
+    release_memory()
+    return answers, n_truncated
+
+
+def answer_weight_targets(cfg: Config, model, tokenizer, targets: list[str], questions: list[str],
+                          base: tuple[list, int] | None = None) -> list[Path]:
+    """Answers to the questions from the unedited model (`base`, else answered here) and from each target's edit, and
+    from the random-mask control (built from the first target's mask counts, answered once and reused for every
+    target); no evaluation. One run dir per target, with answers.json."""
     assert cfg.weight.contrast == "others" and questions
     books, summary = load_bundle(cfg.data_dir, cfg)
     missing = [target for target in targets if target not in books]
@@ -325,13 +335,11 @@ def answer_weight_targets(cfg: Config, model, tokenizer, targets: list[str], que
     layers = get_linear_layers(model, cfg.include, cfg.exclude)
     stats: dict[str, ActivationStats] = {}
     pool: StatsPool | None = None
-    base = None
+    base = base or answer_questions(cfg, model, tokenizer, questions)
     random_answers: dict[str, tuple[list, str]] = {}
 
     def answer(logger, condition):
-        answers, n_truncated = chat_answers(model, tokenizer, questions, cfg.answer.n_samples,
-                                            cfg.answer.max_new_tokens, cfg.answer.do_sample, cfg.seed)
-        release_memory()
+        answers, n_truncated = answer_questions(cfg, model, tokenizer, questions)
         logger.log("answered", condition=condition, n_truncated=n_truncated)
         return answers
 
@@ -345,7 +353,7 @@ def answer_weight_targets(cfg: Config, model, tokenizer, targets: list[str], que
             release_memory()
 
     run_dirs = []
-    for target in targets:
+    for i, target in enumerate(targets):
         tcfg = replace(cfg, target=target)
         logger = RunLogger(cfg.run_root, _slug(f"weight_answers_{target}"), asdict(tcfg))
         logger.save_json("data.json", {"data_dir": cfg.data_dir, "summary_sha256": _summary_sha256(cfg.data_dir),
@@ -356,9 +364,9 @@ def answer_weight_targets(cfg: Config, model, tokenizer, targets: list[str], que
         pos = stats[target]
         neg = pool.without(pos)
         checksum = weights_checksum(layers)
-        if base is None:
-            base = answer(logger, "base")
-        answers = {"base": base}
+        if i == 0:
+            logger.log("answered", condition="base", n_truncated=base[1])
+        answers = {"base": base[0]}
         for rho in cfg.weight.rho:
             masks, _ = compute_masks(layers, pos, neg, rho, None, cfg.weight.standardize)
             random_masks = None
@@ -384,6 +392,150 @@ def answer_weight_targets(cfg: Config, model, tokenizer, targets: list[str], que
         logger.log("done", run_dir=str(logger.dir))
         logger.close()
         run_dirs.append(logger.dir)
+    return run_dirs
+
+
+def _answer_logger(cfg: Config, method: str, target: str, summary: dict, **extra) -> RunLogger:
+    logger = RunLogger(cfg.run_root, _slug(f"{method}_answers_{target}"), {**asdict(cfg), "target": target, **extra})
+    logger.save_json("data.json", {"data_dir": cfg.data_dir, "summary_sha256": _summary_sha256(cfg.data_dir),
+                                   **summary})
+    return logger
+
+
+def _log_eval(logger: RunLogger, condition: str, cmp: dict):
+    logger.log("eval", condition=condition, target_delta=cmp["target_delta"], other_delta=cmp["other_delta_mean"],
+               selectivity=cmp["selectivity"], auroc=cmp["auroc"])
+
+
+def answer_activation_targets(cfg: Config, model, tokenizer, targets: list[str], questions: list[str],
+                              base: tuple[list, int] | None = None) -> list[Path]:
+    """Answers from the unsteered model (`base`, else answered here) and with each target's activation steering vector
+    added at each activation.layers and activation.strengths. A target's vector is its mean residual stream over its
+    train chunks minus the unweighted mean over the other books (stats not in the cache are fit first), rescaled to the
+    mean norm over books (unless activation.normalize is false); activation.vecs uses precomputed vectors instead. Each
+    condition is also answered with a random direction of the same norm (the control; seeded by layer, so answered once
+    and reused for every target). One run dir per target, with answers.json, and with answer.nll (and heldout)
+    results.json: every book's held-out NLL under each condition, against the unsteered model."""
+    act, nll = cfg.activation, cfg.answer.nll
+    assert cfg.heldout or not nll, "answer.nll needs heldout"
+    books, summary = load_bundle(cfg.data_dir, cfg)
+    missing = [t for t in targets if t not in books]
+    assert targets and not missing, f"targets not in {cfg.data_dir}: {missing[:5]}"
+    given = torch.load(act.vecs, weights_only=True) if act.vecs else None
+    if given is not None and act.normalize:
+        given = {L: normalize_vectors(v) for L, v in given.items()}
+
+    def answer(logger, condition):
+        answers, n_truncated = answer_questions(cfg, model, tokenizer, questions)
+        logger.log("answered", condition=condition, n_truncated=n_truncated)
+        return answers
+
+    def evaluate(tag):
+        result = evaluate_heldout(model, books, cfg.eval_batch_size, tokenizer.pad_token_id, tag)
+        release_memory()
+        return result
+
+    base = base or answer_questions(cfg, model, tokenizer, questions)
+    base_nll = evaluate(":base") if nll else None
+    all_vecs = None
+    shared = {}
+    run_dirs = []
+    for i, t in enumerate(targets):
+        logger = _answer_logger(cfg, "activation", t, summary)
+        if i == 0:
+            logger.log("answered", condition="base", n_truncated=base[1])
+        if given is not None:
+            vecs = {L: given[L][t if t in given[L] else t.split("--")[0]] for L in act.layers}
+            logger.log("vectors", source=act.vecs, norms={L: v.norm().item() for L, v in vecs.items()})
+        else:
+            if all_vecs is None:
+                stats = fit_stats(model, tokenizer, books, cfg, logger)
+                all_vecs = {L: steering_vectors(stats, L, act.normalize) for L in act.layers}
+                del stats
+            vecs = {L: all_vecs[L][t] for L in act.layers}
+            logger.log("vectors", source="computed", norms={L: v.norm().item() for L, v in vecs.items()})
+        variants = [("contrastive", vecs)]
+        if act.random_control:
+            variants.append(("random", {L: random_like(v, cfg.seed, L) for L, v in vecs.items()}))
+        answers, results = {"base": base[0]}, []
+        for L, s in itertools.product(act.layers, act.strengths):
+            for kind, variant_vecs in variants:
+                condition = f"L{L}_s{s:g}_{kind}"
+                if condition in shared:
+                    answers[condition], edited, source = shared[condition]
+                    logger.log("reused", condition=condition, target=source)
+                else:
+                    with steer(model, L, variant_vecs[L], s):
+                        answers[condition] = answer(logger, condition)
+                        edited = evaluate(f":{condition}") if nll else None
+                    if kind == "random":
+                        shared[condition] = answers[condition], edited, t
+                if nll:
+                    cmp = compare(base_nll, edited, t)
+                    results.append({"condition": condition, "layer": L, "strength": s, "vector": kind, **cmp})
+                    _log_eval(logger, condition, cmp)
+                    logger.save_json("results.json", results)
+        logger.save_json("answers.json", {"questions": questions, "answers": answers})
+        logger.log("done", run_dir=str(logger.dir))
+        logger.close()
+        run_dirs.append(logger.dir)
+    return run_dirs
+
+
+def answer_lora_targets(cfg: Config, model, tokenizer, targets: list[str], questions: list[str],
+                        base: tuple[list, int] | None = None) -> list[Path]:
+    """Answers from the base model (`base`, else answered here) and with each target's LoRA adapter (from
+    lora.run_dir; trained on the bundle, with the same heldout, for the model at the bundle's revision). The model is
+    restored when done. One run dir per target, with answers.json, and with answer.nll (and heldout) results.json:
+    every book's held-out NLL with the adapter, against the base model."""
+    nll = cfg.answer.nll
+    assert cfg.heldout or not nll, "answer.nll needs heldout"
+    books, summary = load_bundle(cfg.data_dir, cfg)
+    root = Path(cfg.lora.run_dir) / "adapters"
+    missing = [t for t in targets if not (root / t / "adapter").is_dir()]
+    assert targets and not missing, f"no adapters in {root}: {missing[:5]}"
+    plan = json.loads((root.parent / "plan.json").read_text())
+    assert plan["heldout"] == cfg.heldout and plan["summary_sha256"] == _summary_sha256(cfg.data_dir), \
+        f"the adapters in {root} were not trained on {cfg.data_dir} with heldout={cfg.heldout}"
+    expected = summary["checkpoint"], summary["revision"]
+    for t in targets:
+        config = json.loads((root / t / "adapter" / "adapter_config.json").read_text())
+        assert (config["base_model_name_or_path"], config["revision"]) == expected, \
+            f"{t} was trained on {config['base_model_name_or_path']}@{config['revision']}"
+
+    def evaluate(m, tag):
+        result = evaluate_heldout(m, books, cfg.eval_batch_size, tokenizer.pad_token_id, tag)
+        release_memory()
+        return result
+
+    base = base or answer_questions(cfg, model, tokenizer, questions)
+    base_nll = evaluate(model, ":base") if nll else None
+    peft, previous = None, None
+    run_dirs = []
+    for i, t in enumerate(targets):
+        path = root / t / "adapter"
+        logger = _answer_logger(cfg, "lora", t, summary, adapter=str(path))
+        if i == 0:
+            logger.log("answered", condition="base", n_truncated=base[1])
+        if peft is None:
+            peft = PeftModel.from_pretrained(model, path, adapter_name=t).eval()
+        else:
+            peft.load_adapter(path, adapter_name=t)
+            peft.set_adapter(t)
+            peft.delete_adapter(previous)
+        previous = t
+        lora, n_truncated = answer_questions(cfg, peft, tokenizer, questions)
+        logger.log("answered", condition="lora", n_truncated=n_truncated)
+        if nll:
+            cmp = compare(base_nll, evaluate(peft, ":lora"), t)
+            logger.save_json("results.json", [{"condition": "lora", **cmp}])
+            _log_eval(logger, "lora", cmp)
+        logger.save_json("answers.json", {"questions": questions, "answers": {"base": base[0], "lora": lora}})
+        logger.log("done", run_dir=str(logger.dir))
+        logger.close()
+        run_dirs.append(logger.dir)
+    if peft is not None:
+        peft.unload()
     return run_dirs
 
 

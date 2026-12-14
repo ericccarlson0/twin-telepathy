@@ -74,7 +74,7 @@ Evaluate. etc.
 * `twin/survey.py` Twin-2K-500 survey text -> answer-masked training chunks + held-out question items
 * `twin/experiment.py` end-to-end pipeline over Hyperparameter Grid (rho, alpha, beta); `run_weight` (authors) and `run_survey` (Twin-2K-500 people) share `weight_sweep`; `fit_stats` collects the stats for both steering methods in one pass per book
 * `twin/monitor.py` | run directory: `config.json`, `events.jsonl`, per-layer JSONL, results
-* `scripts/fit_stats.py`, `scripts/train_lora.py` fit; `scripts/answer_{weight,activation,lora}.py` answer questions (`answer.nll` for the held-out NLL check); all take `--config` and `--set`; `scripts/nll_weight.py` weight steering's NLL sweep
+* `scripts/fit_stats.py`, `scripts/train_lora.py` fit; `scripts/answer.py` answers questions with each `--method` (weight, activation, lora; `answer.nll` for the held-out NLL check); all take `--config` and `--set`; `scripts/nll_weight.py` weight steering's NLL sweep
 * `scripts/pipeline.sh` the full pipeline (1. fit 2. answer; all three methods) for one config; experiments are registered in `EXPERIMENTS.md` (`experiments/<id>/`)
 
 ## Data
@@ -90,8 +90,8 @@ Each memoir has a bundle, and runs will refuse a bundle whose files are not refl
 
 - `config.json`: the full config (all sections) and the command line
 - `events.jsonl`: one line per step (data sizes, stats, baseline, eval).
-- `results.json`: per config × {contrastive, `random` control}: statistics computed using NLL (paired deltas, selectivity, AUROC, etc.); also written by `answer_activation.py` and `answer_lora.py` with `answer.nll`
-- `answers.json`: `{questions, answers: {condition: [[answer]]}}`, from the `answer_*.py` scripts
+- `results.json`: per config × {contrastive, `random` control}: statistics computed using NLL (paired deltas, selectivity, AUROC, etc.); also written by `answer.py` (activation, lora) with `answer.nll`
+- `answers.json`: `{questions, answers: {condition: [[answer]]}}`, from `answer.py`
 - `.cache/stats/<book>_<key>.pt`: per-book stats, keyed by the model, dtype, modules and data
 - `<run>/plan.json`, `<run>/adapters/<book>/{adapter/, training.json}`: from `train_lora.py`
 - `layers/masks_rho*.jsonl`: per layer: amp/sup counts, RMS log-ratio, etc.

@@ -64,7 +64,7 @@ def stat_modules(model, cfg):
   - Use `load_memoirs`, and load the bundle's own model and revision (`summary.json`). Use each book's full text (its train split with `heldout`), with no equalizing across books.
   - Plan: before loading the model, write `<run>/plan.json` to hold the config, the bundle's `summary.json` hash, and each book's chunk and token counts; a resumed run must match it.
   - Per book: a fresh bf16 base, `torch.manual_seed(cfg.seed)`, gradient checkpointing, then `train_adapter`.
-  - Output to `<run>/adapters/<book>/adapter/`, which is where `answer_lora.py` reads them (`lora.run_dir`), plus `training.json` with the losses (in `<run>/staging/`; moved when done). Each invocation logs with `RunLogger` to `<run>/logs/`.
+  - Output to `<run>/adapters/<book>/adapter/`, which is where `answer.py --method lora` reads them (`lora.run_dir`), plus `training.json` with the losses (in `<run>/staging/`; moved when done). Each invocation logs with `RunLogger` to `<run>/logs/`.
   - Skip books whose adapter already exists; runs can resume.
 
 ### 4. One model, revision and precision (about 20 lines)
@@ -82,7 +82,7 @@ def stat_modules(model, cfg):
 - **Activation Steering:** evaluate for each layer-by-strength.
 - **LoRA:** evaluate the `PeftModel` (and no random control); the adapters' `plan.json` must show they were trained with `heldout` on the same bundle.
 
-In every case, the held-out chunks of every book are scored with the previous chunk as context, against the same unedited baseline (which is evaluated once). Output the same `results.json` rows as weight steering (target delta, selectivity against the other books, AUROC, one row per condition and control). `answer.nll` in `answer_activation.py` and `answer_lora.py`.
+In every case, the held-out chunks of every book are scored with the previous chunk as context, against the same unedited baseline (which is evaluated once). Output the same `results.json` rows as weight steering (target delta, selectivity against the other books, AUROC, one row per condition and control). `answer.nll` in `answer.py` (activation, lora).
 
 ### 6. Questions
 
@@ -101,10 +101,8 @@ python scripts/fit_stats.py                  --config run.toml
 python scripts/train_lora.py                 --config run.toml --all
 
 # 2. answer questions.txt and situational-questions.txt (answer.questions_files)
-python scripts/answer_weight.py     --config run.toml --all
-python scripts/answer_activation.py --config run.toml --all
-python scripts/answer_lora.py       --config run.toml --all
-python scripts/nll_weight.py        --config run.toml --all   # weight steering NLL check, with the random control
+python scripts/answer.py                     --config run.toml --all   # --method weight activation lora (default: all)
+python scripts/nll_weight.py                 --config run.toml --all   # weight steering NLL check, with the random control
 ```
 
 The fit and answer steps above are for the final interventions (no held-out text). For the sanity check, run them with `--set heldout=true answer.nll=true` and another `lora.run_dir` (and `nll_weight.py`, which always holds out). `run.toml` holds the one config (`twin.config.Config`: shared settings and the `[weight]`, `[activation]`, `[lora]` and `[answer]` sections); every run dir's `config.json` records all of it.

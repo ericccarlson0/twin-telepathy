@@ -24,12 +24,12 @@ The main steps of the pipeline in `PIPELINE.md`, with functions calls.
                           │                           │    → staging → adapters/<b>/  │
                           │                           │  [fwd+bwd over the corpus]    │
                           │                           └───────────────┬───────────────┘
- ═════════════════ 2. ANSWER (× questions.txt, situational-questions.txt) ════════════
+ ════════ 2. ANSWER: answer.py (× questions.txt, situational-questions.txt) ══════════
                           │                                           │
- ┌──── answer_weight.py ──┴───────┐ ┌──── answer_activation.py ────┐ ┌─ answer_lora.py ─────┐
+ ┌─ --method weight ──────┴───────┐ ┌─ --method activation ────────┐ ┌─ --method lora ──────┐
  │ answer_weight_targets()        │ │ stats → steering_vectors(L)  │ │ check adapter_config │
  │  StatsPool(stats).without(pos) │ │   (+ normalize_vectors)      │ │   vs summary.json    │
- │  base ← chat_answers() (once)  │ │ base ← chat_answers() (once) │ │ base ← chat_answers()│
+ │  base (answered once, shared)  │ │ base (shared)                │ │ base (shared)        │
  │  per target, per rho:          │ │ per target, L × s:           │ │ per target:          │
  │   compute_masks(pos, neg, rho) │ │   with steer(model,L,v,s):   │ │  PeftModel /         │
  │   per alpha × beta:            │ │     chat_answers()           │ │  load_adapter()      │
@@ -51,6 +51,6 @@ The main steps of the pipeline in `PIPELINE.md`, with functions calls.
   nll_weight.py → run_weight_targets()
      evaluate_authors(base) once → weight_sweep(): apply_edit → evaluate_authors
      → compare() (delta, selectivity, AUROC) → revert;  same for random_masks_like()
-  answer_activation.py / answer_lora.py with answer.nll = true:
+  answer.py --method activation lora with answer.nll = true:
      same evaluate_authors + compare rows, per condition / per adapter
 ```

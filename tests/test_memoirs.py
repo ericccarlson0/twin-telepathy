@@ -199,3 +199,46 @@ def test_answer_weight_targets_answers_base_and_random_once_and_per_edit(llama, 
         assert all(len(a) == 2 and len(a[0]) == 2 for a in saved["answers"].values())
     batched, _ = chat_answers(llama, chat, questions, max_new_tokens=4)  # left padding changes nothing
     assert batched == [chat_answers(llama, chat, [q], max_new_tokens=4)[0][0] for q in questions]
+
+
+def test_answer_methods_share_one_base_answer_and_restore_the_model(llama, tokenizer, tmp_path):
+    import copy
+
+    import twin.experiment as ex
+    from twin.config import ActivationConfig, LoraConfig
+    from twin.lora import train_adapter
+    from twin.models import get_linear_layers, weights_checksum
+
+    class ChatTokenizer(type(tokenizer)):
+        def apply_chat_template(self, messages, add_generation_prompt, enable_thinking, return_dict):
+            return self(f"<u>{messages[0]['content']}<a>")["input_ids"]
+
+    chat = ChatTokenizer()
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    books = ["a--one", "b--two", "c--three"]
+    _bundle(tmp_path / "memoirs", books, checkpoint=str(model_dir), revision="local")
+    adapters = tmp_path / "lora" / "adapters"
+    for t in books[::2]:
+        student = copy.deepcopy(llama)
+        student.name_or_path = str(model_dir)
+        train_adapter(student, [[1, 2, 3, 4]] * 2, None, adapters / t / "adapter", "local", lr=0.02)
+    (tmp_path / "lora" / "plan.json").write_text(json.dumps(
+        {"heldout": False, "summary_sha256": ex._summary_sha256(str(tmp_path / "memoirs"))}))
+    cfg = ex.Config(model=str(model_dir), revision="local", data_dir=str(tmp_path / "memoirs"), batch_size=2,
+                    weight=WeightConfig(rho=[0.1], alpha=[0.1], beta=[0.1]),
+                    activation=ActivationConfig(layers=[1], strengths=[2.0]),
+                    lora=LoraConfig(run_dir=str(tmp_path / "lora")), answer=AnswerConfig(max_new_tokens=4),
+                    run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
+    questions = ["Who?", "Why did you leave home?"]
+    before = weights_checksum(get_linear_layers(llama))
+    base = ex.answer_questions(cfg, llama, chat, questions)
+    for method, n_answers in [(ex.answer_activation_targets, 3), (ex.answer_lora_targets, 2)]:
+        for i, run_dir in enumerate(method(cfg, llama, chat, books[::2], questions, base)):
+            events = [json.loads(line) for line in (run_dir / "events.jsonl").read_text().splitlines()]
+            answered = [e["condition"] for e in events if e["event"] == "answered"]
+            assert ("base" in answered) == (i == 0)
+            saved = json.loads((run_dir / "answers.json").read_text())
+            assert saved["answers"]["base"] == base[0] and len(saved["answers"]) == n_answers
+    assert type(llama).__name__ == "LlamaForCausalLM" and weights_checksum(get_linear_layers(llama)) == before
+    assert ex.answer_questions(cfg, llama, chat, questions) == base

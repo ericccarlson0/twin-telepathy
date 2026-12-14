@@ -15,6 +15,4 @@ run() {
 
 run fit_stats
 run train_lora "$@"
-run answer_weight "$@"
-run answer_activation "$@"
-run answer_lora "$@"
+run answer "$@"
