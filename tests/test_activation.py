@@ -165,3 +165,36 @@ def test_activations_only_match_the_answer_run_and_shared_conditions_are_saved_o
         for condition in ("base", "L0_s2_contrastive"):
             assert torch.equal(load(True, k, condition)["last"], load(False, k, condition)["last"])
     assert not torch.equal(load(False, 0, "L0_s2_contrastive")["last"], load(False, 1, "L0_s2_contrastive")["last"])
+
+
+def test_saved_vectors_steer_the_same_as_computed_ones(llama, tokenizer, tmp_path):
+    import hashlib
+    import json
+
+    import twin.experiment as ex
+    from test_memoirs import _bundle
+    from twin.config import ActivationConfig, AnswerConfig
+
+    chat = _chat_tokenizer(tokenizer)
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    books = ["a--one", "b--two", "c--three"]
+    _bundle(tmp_path / "memoirs", books, checkpoint=str(model_dir), revision="local")
+    saved = tmp_path / "computed" / "activation" / "vectors.pt"
+    answers = {}
+    for name, vecs in (("computed", None), ("given", str(saved))):
+        cfg = ex.Config(model=str(model_dir), revision="local", data_dir=str(tmp_path / "memoirs"), batch_size=2,
+                        activation=ActivationConfig(layers=[0, 1], strengths=[2.0], vecs=vecs),
+                        answer=AnswerConfig(max_new_tokens=4, capture=False),
+                        run_root=str(tmp_path / name), cache_dir=str(tmp_path / "cache"))
+        run_dirs = ex.answer_activation_targets(cfg, llama, chat, books[::2], QUESTIONS)
+        for d in run_dirs:
+            event = next(json.loads(line) for line in (d / "events.jsonl").read_text().splitlines()
+                         if json.loads(line)["event"] == "vectors")
+            assert (event["source"], event["path"]) == (name, str(saved))
+            assert event["sha256"] == hashlib.sha256(saved.read_bytes()).hexdigest()
+        answers[name] = [json.loads((d / "answers.json").read_text())["answers"] for d in run_dirs]
+    assert not (tmp_path / "given" / "activation").exists()
+    vectors = torch.load(saved, weights_only=True)
+    assert set(vectors) == {0, 1} and all(set(v) == set(books) for v in vectors.values())
+    assert answers["computed"] == answers["given"]

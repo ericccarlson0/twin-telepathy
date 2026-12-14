@@ -94,6 +94,7 @@ Each memoir has a bundle, and runs will refuse a bundle whose files are not refl
 - `answers.json`: `{questions, answers: {condition: [[answer]]}}`, from `answer.py`
 - `.cache/stats/<book>_<key>.pt`: per-book stats, keyed by the model, dtype, modules and data
 - `<run>/plan.json`, `<run>/adapters/<book>/{adapter/, training.json}`: from `train_lora.py`
+- `<run_root>/activation/vectors.pt`: every book's activation steering vector, `{layer: {book: vector}}` (the `activation.vecs` format), from `answer.py`
 - `layers/masks_rho*.jsonl`: per layer: amp/sup counts, RMS log-ratio, etc.
 - `layers/edit_*.jsonl`: per layer
 - `nll_*.npz`: per-chunk NLLs for any further paired analysis

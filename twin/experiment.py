@@ -113,8 +113,12 @@ def evaluate_heldout(model, books: dict[str, AuthorData], batch_size: int, pad_i
                             {n: b.heldout_masks for n, b in books.items()})
 
 
+def _sha256(path: str | Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
 def _summary_sha256(path: str) -> str:
-    return hashlib.sha256((Path(path) / "summary.json").read_bytes()).hexdigest()
+    return _sha256(Path(path) / "summary.json")
 
 
 @dataclass
@@ -448,14 +452,18 @@ def answer_activation_targets(cfg: Config, model, tokenizer, targets: list[str],
     train chunks minus the unweighted mean over the other books (stats not in the cache are fit first), rescaled to the
     mean norm over books (unless activation.normalize is false); activation.vecs uses precomputed vectors instead. Each
     condition is also answered with a random direction of the same norm (the control; seeded by layer, so answered once
-    and reused for every target). One run dir per target, with answers.json, and with answer.nll (and heldout)
-    results.json: every book's held-out NLL under each condition, against the unsteered model."""
+    and reused for every target). Computed vectors (every book's, as steered with before the strength) are saved once
+    to <run_root>/activation/vectors.pt, {layer: {book ID: vector}} (the activation.vecs format); each run dir's
+    "vectors" event records the file and its sha256. One run dir per target, with answers.json, and with answer.nll
+    (and heldout) results.json: every book's held-out NLL under each condition, against the unsteered model."""
     act, nll = cfg.activation, cfg.answer.nll
     assert cfg.heldout or not nll, "answer.nll needs heldout"
     books, summary = load_bundle(cfg.data_dir, cfg)
     missing = [t for t in targets if t not in books]
     assert targets and not missing, f"targets not in {cfg.data_dir}: {missing[:5]}"
     given = torch.load(act.vecs, weights_only=True) if act.vecs else None
+    vecs_path = act.vecs or Path(cfg.run_root) / "activation" / "vectors.pt"
+    vecs_sha256 = _sha256(act.vecs) if act.vecs else None
     if given is not None and act.normalize:
         given = {L: normalize_vectors(v) for L, v in given.items()}
 
@@ -480,14 +488,17 @@ def answer_activation_targets(cfg: Config, model, tokenizer, targets: list[str],
             logger.log("answered", condition="base", n_truncated=base.n_truncated)
         if given is not None:
             vecs = {L: given[L][t if t in given[L] else t.split("--")[0]] for L in act.layers}
-            logger.log("vectors", source=act.vecs, norms={L: v.norm().item() for L, v in vecs.items()})
         else:
             if all_vecs is None:
                 stats = fit_stats(model, tokenizer, books, cfg, logger)
                 all_vecs = {L: steering_vectors(stats, L, act.normalize) for L in act.layers}
                 del stats
+                vecs_path.parent.mkdir(parents=True, exist_ok=True)
+                torch.save(all_vecs, vecs_path)
+                vecs_sha256 = _sha256(vecs_path)
             vecs = {L: all_vecs[L][t] for L in act.layers}
-            logger.log("vectors", source="computed", norms={L: v.norm().item() for L, v in vecs.items()})
+        logger.log("vectors", source="given" if given is not None else "computed", path=str(vecs_path),
+                   sha256=vecs_sha256, norms={L: v.norm().item() for L, v in vecs.items()})
         variants = [("contrastive", vecs)]
         if act.random_control:
             variants.append(("random", {L: random_like(v, cfg.seed, L) for L, v in vecs.items()}))
