@@ -183,7 +183,7 @@ def test_answer_weight_targets_answers_base_and_random_once_and_per_edit(llama, 
     questions = ["Who?", "Why did you leave home?"]
     cfg = ex.Config(model=str(model_dir), data_dir=str(tmp_path / "memoirs"), batch_size=2,
                     weight=WeightConfig(rho=[0.1], alpha=[0.1], beta=[0.1]),
-                    answer=AnswerConfig(max_new_tokens=4, n_samples=2, do_sample=True),
+                    answer=AnswerConfig(max_new_tokens=4, n_samples=2, do_sample=True, capture_layers=None),
                     run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
     run_dirs = ex.answer_weight_targets(cfg, llama, chat, ["a--one", "c--three"], questions)
     for i, run_dir in enumerate(run_dirs):
@@ -228,7 +228,7 @@ def test_answer_methods_share_one_base_answer_and_restore_the_model(llama, token
     cfg = ex.Config(model=str(model_dir), revision="local", data_dir=str(tmp_path / "memoirs"), batch_size=2,
                     weight=WeightConfig(rho=[0.1], alpha=[0.1], beta=[0.1]),
                     activation=ActivationConfig(layers=[1], strengths=[2.0]),
-                    lora=LoraConfig(run_dir=str(tmp_path / "lora")), answer=AnswerConfig(max_new_tokens=4),
+                    lora=LoraConfig(run_dir=str(tmp_path / "lora")), answer=AnswerConfig(max_new_tokens=4, capture_layers=None),
                     run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
     questions = ["Who?", "Why did you leave home?"]
     before = weights_checksum(get_linear_layers(llama))
@@ -239,6 +239,6 @@ def test_answer_methods_share_one_base_answer_and_restore_the_model(llama, token
             answered = [e["condition"] for e in events if e["event"] == "answered"]
             assert ("base" in answered) == (i == 0)
             saved = json.loads((run_dir / "answers.json").read_text())
-            assert saved["answers"]["base"] == base[0] and len(saved["answers"]) == n_answers
+            assert saved["answers"]["base"] == base.answers and len(saved["answers"]) == n_answers
     assert type(llama).__name__ == "LlamaForCausalLM" and weights_checksum(get_linear_layers(llama)) == before
-    assert ex.answer_questions(cfg, llama, chat, questions) == base
+    assert ex.answer_questions(cfg, llama, chat, questions).answers == base.answers

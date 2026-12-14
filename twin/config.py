@@ -52,6 +52,9 @@ class AnswerConfig:
     do_sample: bool = False
     max_new_tokens: int = 1024
     nll: bool = False  # the NLL sanity check (needs heldout)
+    capture: bool = True  # save the residual stream at the prompts (pre-answer)
+    capture_layers: list[int] | None = field(default_factory=lambda: [24])  # decoder layers captured (None: all)
+    generate: bool = True  # false: no answers, only the pre-answer activations (one forward pass per condition)
 
 
 @dataclass

@@ -179,14 +179,19 @@ def generate(model, tokenizer, prompts: list[str], max_new_tokens: int = 80,
 
 
 @torch.no_grad()
+def chat_prompt_ids(tokenizer, questions: list[str]) -> list[list[int]]:
+    """Each question as a single user turn (chat template, generation prompt, thinking off)."""
+    return [tokenizer.apply_chat_template([{"role": "user", "content": q}], add_generation_prompt=True,
+                                          enable_thinking=False, return_dict=False) for q in questions]
+
+
 def chat_answers(model, tokenizer, questions: list[str], n: int = 1, max_new_tokens: int = 512,
                  do_sample: bool = False, seed: int = 0) -> tuple[list[list[str]], int]:
     """n answers per question, each question a single user turn (chat template, thinking off), all questions in
     one batch. Sampling uses Qwen3's suggested non-thinking settings.
     Returns the answers and how many ran into max_new_tokens."""
     device = next(model.parameters()).device
-    ids = [tokenizer.apply_chat_template([{"role": "user", "content": q}], add_generation_prompt=True,
-                                         enable_thinking=False, return_dict=False) for q in questions]
+    ids = chat_prompt_ids(tokenizer, questions)
     width = max(map(len, ids))
     input_ids = torch.tensor([[tokenizer.pad_token_id] * (width - len(t)) + t for t in ids], device=device)
     attention_mask = torch.tensor([[0] * (width - len(t)) + [1] * len(t) for t in ids], device=device)

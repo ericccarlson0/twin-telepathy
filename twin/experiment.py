@@ -13,8 +13,10 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import os
 import random
 import re
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
@@ -22,10 +24,10 @@ import numpy as np
 import torch
 from peft import PeftModel
 
-from .activation import normalize_vectors, random_like, residual_modules, steer, steering_vectors
+from .activation import capture_prompts, normalize_vectors, random_like, residual_modules, steer, steering_vectors
 from .config import Config
 from .data import AuthorData, load_corpus, load_memoirs, make_batches, n_batches
-from .evaluate import chat_answers, compare, compare_acc, evaluate_authors, evaluate_items, generate
+from .evaluate import chat_answers, chat_prompt_ids, compare, compare_acc, evaluate_authors, evaluate_items, generate
 from .importance import ActivationStats, StatsPool, collect_activation_stats, combine_stats
 from .models import get_linear_layers, load_model, model_revision, release_memory, weights_checksum
 from .monitor import RunLogger
@@ -315,12 +317,45 @@ def weight_sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: 
     return results
 
 
-def answer_questions(cfg: Config, model, tokenizer, questions: list[str]) -> tuple[list, int]:
-    """(answers, n_truncated) with the answer settings (chat template, thinking off)."""
-    answers, n_truncated = chat_answers(model, tokenizer, questions, cfg.answer.n_samples, cfg.answer.max_new_tokens,
-                                        cfg.answer.do_sample, cfg.seed)
+@dataclass
+class Answered:
+    """Answers to the questions, for one condition (None with answer.generate off) and its residual stream at the prompts
+    (capture_prompts; None with answer.capture off)."""
+    answers: list | None
+    n_truncated: int | None
+    acts: dict | None
+    path: Path | None = None
+
+
+def answer_questions(cfg: Config, model, tokenizer, questions: list[str]) -> Answered:
+    """Answers with the answer settings (chat template, thinking off). With answer.capture, the residual stream at the
+    prompts is recorded during the same generation's prefill (before any answer token)."""
+    gen = cfg.answer.generate
+    capture = capture_prompts(model, chat_prompt_ids(tokenizer, questions), cfg.answer.capture_layers) \
+        if cfg.answer.capture else nullcontext({})
+    with capture as acts:
+        answers, n_truncated = chat_answers(model, tokenizer, questions, cfg.answer.n_samples if gen else 1,
+                                            cfg.answer.max_new_tokens if gen else 1, cfg.answer.do_sample, cfg.seed)
     release_memory()
-    return answers, n_truncated
+    return Answered(answers if gen else None, n_truncated if gen else None, acts or None)
+
+
+def _save_answers(cfg: Config, logger: RunLogger, questions: list[str], outs: dict[str, Answered]):
+    """answers.json (with answer.generate) and activations.json (with answer.capture);
+    activations are saved for each condition (once) as activations/<condition>.pt (see capture_prompts)."""
+    if cfg.answer.generate:
+        logger.save_json("answers.json", {"questions": questions, "answers": {c: a.answers for c, a in outs.items()}})
+    if cfg.answer.capture:
+        index = {}
+        for condition, a in outs.items():
+            if a.path is None:
+                a.path = logger.dir / "activations" / f"{_slug(condition)}.pt"
+                a.path.parent.mkdir(exist_ok=True)
+                torch.save(a.acts, a.path)
+            index[condition] = os.path.relpath(a.path, logger.dir)
+        logger.save_json("activations.json", {"questions": questions,
+                                              "layers": next(iter(outs.values())).acts["layers"],
+                                              "conditions": index})
 
 
 def answer_weight_targets(cfg: Config, model, tokenizer, targets: list[str], questions: list[str],
@@ -336,12 +371,12 @@ def answer_weight_targets(cfg: Config, model, tokenizer, targets: list[str], que
     stats: dict[str, ActivationStats] = {}
     pool: StatsPool | None = None
     base = base or answer_questions(cfg, model, tokenizer, questions)
-    random_answers: dict[str, tuple[list, str]] = {}
+    random_answers: dict[str, tuple[Answered, str]] = {}
 
     def answer(logger, condition):
-        answers, n_truncated = answer_questions(cfg, model, tokenizer, questions)
-        logger.log("answered", condition=condition, n_truncated=n_truncated)
-        return answers
+        answered = answer_questions(cfg, model, tokenizer, questions)
+        logger.log("answered", condition=condition, n_truncated=answered.n_truncated)
+        return answered
 
     def edited_answer(logger, condition, masks, alpha, beta):
         edit_rec = apply_edit(layers, masks, alpha, beta)
@@ -354,10 +389,7 @@ def answer_weight_targets(cfg: Config, model, tokenizer, targets: list[str], que
 
     run_dirs = []
     for i, target in enumerate(targets):
-        tcfg = replace(cfg, target=target)
-        logger = RunLogger(cfg.run_root, _slug(f"weight_answers_{target}"), asdict(tcfg))
-        logger.save_json("data.json", {"data_dir": cfg.data_dir, "summary_sha256": _summary_sha256(cfg.data_dir),
-                                       **summary})
+        logger = _answer_logger(cfg, "weight", target, summary)
         if pool is None:
             stats = fit_stats(model, tokenizer, books, cfg, logger)
             pool = StatsPool(stats.values(), cfg.weight.pool)
@@ -365,8 +397,8 @@ def answer_weight_targets(cfg: Config, model, tokenizer, targets: list[str], que
         neg = pool.without(pos)
         checksum = weights_checksum(layers)
         if i == 0:
-            logger.log("answered", condition="base", n_truncated=base[1])
-        answers = {"base": base[0]}
+            logger.log("answered", condition="base", n_truncated=base.n_truncated)
+        answers = {"base": base}
         for rho in cfg.weight.rho:
             masks, _ = compute_masks(layers, pos, neg, rho, None, cfg.weight.standardize)
             random_masks = None
@@ -388,7 +420,7 @@ def answer_weight_targets(cfg: Config, model, tokenizer, targets: list[str], que
         logger.log("weights_check", n_layers_changed=len(changed), changed=changed[:5])
         if changed:
             logger.log("WARNING_weights_not_restored", n_layers_changed=len(changed))
-        logger.save_json("answers.json", {"questions": questions, "answers": answers})
+        _save_answers(cfg, logger, questions, answers)
         logger.log("done", run_dir=str(logger.dir))
         logger.close()
         run_dirs.append(logger.dir)
@@ -396,7 +428,9 @@ def answer_weight_targets(cfg: Config, model, tokenizer, targets: list[str], que
 
 
 def _answer_logger(cfg: Config, method: str, target: str, summary: dict, **extra) -> RunLogger:
-    logger = RunLogger(cfg.run_root, _slug(f"{method}_answers_{target}"), {**asdict(cfg), "target": target, **extra})
+    """Run dir <method>_answers_<target>, or <method>_activations_<target> with answer.generate off."""
+    kind = "answers" if cfg.answer.generate else "activations"
+    logger = RunLogger(cfg.run_root, _slug(f"{method}_{kind}_{target}"), {**asdict(cfg), "target": target, **extra})
     logger.save_json("data.json", {"data_dir": cfg.data_dir, "summary_sha256": _summary_sha256(cfg.data_dir),
                                    **summary})
     return logger
@@ -426,9 +460,9 @@ def answer_activation_targets(cfg: Config, model, tokenizer, targets: list[str],
         given = {L: normalize_vectors(v) for L, v in given.items()}
 
     def answer(logger, condition):
-        answers, n_truncated = answer_questions(cfg, model, tokenizer, questions)
-        logger.log("answered", condition=condition, n_truncated=n_truncated)
-        return answers
+        answered = answer_questions(cfg, model, tokenizer, questions)
+        logger.log("answered", condition=condition, n_truncated=answered.n_truncated)
+        return answered
 
     def evaluate(tag):
         result = evaluate_heldout(model, books, cfg.eval_batch_size, tokenizer.pad_token_id, tag)
@@ -443,7 +477,7 @@ def answer_activation_targets(cfg: Config, model, tokenizer, targets: list[str],
     for i, t in enumerate(targets):
         logger = _answer_logger(cfg, "activation", t, summary)
         if i == 0:
-            logger.log("answered", condition="base", n_truncated=base[1])
+            logger.log("answered", condition="base", n_truncated=base.n_truncated)
         if given is not None:
             vecs = {L: given[L][t if t in given[L] else t.split("--")[0]] for L in act.layers}
             logger.log("vectors", source=act.vecs, norms={L: v.norm().item() for L, v in vecs.items()})
@@ -457,7 +491,7 @@ def answer_activation_targets(cfg: Config, model, tokenizer, targets: list[str],
         variants = [("contrastive", vecs)]
         if act.random_control:
             variants.append(("random", {L: random_like(v, cfg.seed, L) for L, v in vecs.items()}))
-        answers, results = {"base": base[0]}, []
+        answers, results = {"base": base}, []
         for L, s in itertools.product(act.layers, act.strengths):
             for kind, variant_vecs in variants:
                 condition = f"L{L}_s{s:g}_{kind}"
@@ -475,7 +509,7 @@ def answer_activation_targets(cfg: Config, model, tokenizer, targets: list[str],
                     results.append({"condition": condition, "layer": L, "strength": s, "vector": kind, **cmp})
                     _log_eval(logger, condition, cmp)
                     logger.save_json("results.json", results)
-        logger.save_json("answers.json", {"questions": questions, "answers": answers})
+        _save_answers(cfg, logger, questions, answers)
         logger.log("done", run_dir=str(logger.dir))
         logger.close()
         run_dirs.append(logger.dir)
@@ -516,7 +550,7 @@ def answer_lora_targets(cfg: Config, model, tokenizer, targets: list[str], quest
         path = root / t / "adapter"
         logger = _answer_logger(cfg, "lora", t, summary, adapter=str(path))
         if i == 0:
-            logger.log("answered", condition="base", n_truncated=base[1])
+            logger.log("answered", condition="base", n_truncated=base.n_truncated)
         if peft is None:
             peft = PeftModel.from_pretrained(model, path, adapter_name=t).eval()
         else:
@@ -524,13 +558,13 @@ def answer_lora_targets(cfg: Config, model, tokenizer, targets: list[str], quest
             peft.set_adapter(t)
             peft.delete_adapter(previous)
         previous = t
-        lora, n_truncated = answer_questions(cfg, peft, tokenizer, questions)
-        logger.log("answered", condition="lora", n_truncated=n_truncated)
+        lora = answer_questions(cfg, peft, tokenizer, questions)
+        logger.log("answered", condition="lora", n_truncated=lora.n_truncated)
         if nll:
             cmp = compare(base_nll, evaluate(peft, ":lora"), t)
             logger.save_json("results.json", [{"condition": "lora", **cmp}])
             _log_eval(logger, "lora", cmp)
-        logger.save_json("answers.json", {"questions": questions, "answers": {"base": base[0], "lora": lora}})
+        _save_answers(cfg, logger, questions, {"base": base, "lora": lora})
         logger.log("done", run_dir=str(logger.dir))
         logger.close()
         run_dirs.append(logger.dir)
