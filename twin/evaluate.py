@@ -7,6 +7,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from tqdm.auto import tqdm
+from transformers import StoppingCriteria, StoppingCriteriaList
 
 from .data import make_batches, n_batches
 
@@ -178,33 +179,64 @@ def generate(model, tokenizer, prompts: list[str], max_new_tokens: int = 80,
     return outs
 
 
+END_OF_TURN = "<|im_end|>"
+QA_STOP = "\nQ:"  # a Q/A answer ends where the model starts the next question
+
+
 @torch.no_grad()
-def chat_prompt_ids(tokenizer, questions: list[str]) -> list[list[int]]:
-    """Each question as a single user turn (chat template, generation prompt, thinking off)."""
+def chat_prompt_ids(tokenizer, questions: list[str], prompt: str = "chat") -> list[list[int]]:
+    """Each question as a single user turn (chat template, generation prompt, thinking off)
+    ... or with prompt="qa" as "Q: <question>\nA:" (for a base model; the prompt ends at "A:", before the answer)."""
+    if prompt == "qa":
+        return [tokenizer(f"Q: {q}\nA:", add_special_tokens=False)["input_ids"] for q in questions]
+    assert prompt == "chat", f"prompt is chat or qa, not {prompt}"
     return [tokenizer.apply_chat_template([{"role": "user", "content": q}], add_generation_prompt=True,
                                           enable_thinking=False, return_dict=False) for q in questions]
 
 
+def eos_ids(model, tokenizer) -> list[int]:
+    """The model's end-of-sequence tokens and the chat template's end of turn."""
+    eos = model.generation_config.eos_token_id
+    eos = list(eos) if isinstance(eos, list) else [eos]
+    turn = tokenizer.get_vocab().get(END_OF_TURN) if hasattr(tokenizer, "get_vocab") else None
+    return eos + ([turn] if turn is not None and turn not in eos else [])
+
+
+class StopAtText(StoppingCriteria):
+    """per row, once the last few tokens (after the prompts, `width`) contain `text`."""
+
+    def __init__(self, tokenizer, text: str, width: int):
+        self.tokenizer, self.text, self.width = tokenizer, text, width
+
+    def __call__(self, input_ids, scores, **kwargs):
+        tail = input_ids[:, max(self.width, input_ids.shape[1] - 8):]
+        return torch.tensor([self.text in self.tokenizer.decode(row) for row in tail], device=input_ids.device)
+
+
 def chat_answers(model, tokenizer, questions: list[str], n: int = 1, max_new_tokens: int = 512,
-                 do_sample: bool = False, seed: int = 0) -> tuple[list[list[str]], int]:
-    """n answers per question, each question a single user turn (chat template, thinking off), all questions in
-    one batch. Sampling uses Qwen3's suggested non-thinking settings.
-    Returns the answers and how many ran into max_new_tokens."""
+                 do_sample: bool = False, seed: int = 0, prompt: str = "chat") -> tuple[list[list[str]], int]:
+    """n answers per question (prompted as in chat_prompt_ids), all questions in one batch; an answer ends at an
+    end-of-sequence or end-of-turn token, or with prompt="qa" before the next "Q:". Sampling uses Qwen3's suggested
+    non-thinking settings. Returns the answers and how many ran into max_new_tokens."""
     device = next(model.parameters()).device
-    ids = chat_prompt_ids(tokenizer, questions)
+    ids = chat_prompt_ids(tokenizer, questions, prompt)
     width = max(map(len, ids))
     input_ids = torch.tensor([[tokenizer.pad_token_id] * (width - len(t)) + t for t in ids], device=device)
     attention_mask = torch.tensor([[0] * (width - len(t)) + [1] * len(t) for t in ids], device=device)
-    eos = model.generation_config.eos_token_id
-    eos = torch.tensor(eos if isinstance(eos, list) else [eos], device=device)
+    eos = eos_ids(model, tokenizer)
+    stop = QA_STOP if prompt == "qa" else None
+    criteria = StoppingCriteriaList([StopAtText(tokenizer, stop, width)]) if stop else None
     answers, n_truncated = [[] for _ in questions], 0
     for k in range(n):
         torch.manual_seed(seed + k)
         out = model.generate(input_ids=input_ids, attention_mask=attention_mask, max_new_tokens=max_new_tokens,
                              do_sample=do_sample, temperature=0.7 if do_sample else None,
                              top_p=0.8 if do_sample else None, top_k=20 if do_sample else None,
-                             pad_token_id=tokenizer.pad_token_id)[:, width:]
+                             pad_token_id=tokenizer.pad_token_id, eos_token_id=eos,
+                             stopping_criteria=criteria)[:, width:]
         for i, row in enumerate(out):
-            answers[i].append(tokenizer.decode(row, skip_special_tokens=True).strip())
-            n_truncated += not torch.isin(row, eos).any().item()
+            text = tokenizer.decode(row, skip_special_tokens=True)
+            stopped = torch.isin(row, torch.tensor(eos, device=row.device)).any().item() or bool(stop and stop in text)
+            answers[i].append((text.split(stop)[0] if stop else text).strip())
+            n_truncated += not stopped
     return answers, n_truncated

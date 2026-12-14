@@ -332,14 +332,16 @@ class Answered:
 
 
 def answer_questions(cfg: Config, model, tokenizer, questions: list[str]) -> Answered:
-    """Answers with the answer settings (chat template, thinking off). With answer.capture, the residual stream at the
-    prompts is recorded during the same generation's prefill (before any answer token)."""
+    """Answers with the answer settings (answer.prompt: the chat template, thinking off, or "Q: ...\nA:"). With
+    answer.capture, the residual stream at the prompts is recorded during the same generation's prefill (before any
+    answer token)."""
     gen = cfg.answer.generate
-    capture = capture_prompts(model, chat_prompt_ids(tokenizer, questions), cfg.answer.capture_layers) \
-        if cfg.answer.capture else nullcontext({})
+    ids = chat_prompt_ids(tokenizer, questions, cfg.answer.prompt)
+    capture = capture_prompts(model, ids, cfg.answer.capture_layers) if cfg.answer.capture else nullcontext({})
     with capture as acts:
         answers, n_truncated = chat_answers(model, tokenizer, questions, cfg.answer.n_samples if gen else 1,
-                                            cfg.answer.max_new_tokens if gen else 1, cfg.answer.do_sample, cfg.seed)
+                                            cfg.answer.max_new_tokens if gen else 1, cfg.answer.do_sample, cfg.seed,
+                                            cfg.answer.prompt)
     release_memory()
     return Answered(answers if gen else None, n_truncated if gen else None, acts or None)
 

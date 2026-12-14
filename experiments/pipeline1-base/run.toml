@@ -1,0 +1,13 @@
+model = "Qwen/Qwen3-4B-Base"
+data_dir = "data/memoirs-base"
+run_root = "runs/pipeline1-base"
+
+[activation]
+layers = [16]
+strengths = [3.0]
+
+[lora]
+run_dir = "runs/pipeline1-base/lora"
+
+[answer]
+prompt = "qa"

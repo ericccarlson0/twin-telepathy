@@ -13,3 +13,4 @@ A full experiment's `runs/<id>/` is kept in `gs://e4705-twin-results/runs/<id>/`
 |---|---|---|---|
 | [timing1](experiments/timing1/README.md) | EXPLORATORY | 2 books (smallest, largest) | check time + memory per step, to estimate the full run |
 | [pipeline1](experiments/pipeline1/README.md) | COMPLETE | all 50 books | the first full run (all three methods) |
+| [pipeline1-base](experiments/pipeline1-base/README.md) | REGISTERED | all 50 books | pipeline1 with the base checkpoint (Q/A prompts; activation steering at L16, strength 3) |

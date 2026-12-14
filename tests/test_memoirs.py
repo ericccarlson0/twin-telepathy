@@ -242,3 +242,40 @@ def test_answer_methods_share_one_base_answer_and_restore_the_model(llama, token
             assert saved["answers"]["base"] == base.answers and len(saved["answers"]) == n_answers
     assert type(llama).__name__ == "LlamaForCausalLM" and weights_checksum(get_linear_layers(llama)) == before
     assert ex.answer_questions(cfg, llama, chat, questions).answers == base.answers
+
+
+def test_qa_answers_stop_before_the_next_question_or_at_the_end_of_turn(tokenizer):
+    from types import SimpleNamespace
+
+    from twin.evaluate import END_OF_TURN, QA_STOP, StopAtText, chat_answers, chat_prompt_ids, eos_ids
+
+    class Vocab(type(tokenizer)):
+        def get_vocab(self):
+            return {END_OF_TURN: 259}
+
+    tok = Vocab()
+    questions = ["Who?", "Why did you leave home?"]
+    ids = chat_prompt_ids(tok, questions, "qa")
+    assert [tok.decode(t) for t in ids] == ["Q: Who?\nA:", "Q: Why did you leave home?\nA:"]
+
+    class Model(torch.nn.Module):
+        generation_config = SimpleNamespace(eos_token_id=258)
+
+        def __init__(self):
+            super().__init__()
+            self.w = torch.nn.Parameter(torch.zeros(1))
+
+        def generate(self, input_ids, eos_token_id, stopping_criteria, **kwargs):
+            self.kwargs = dict(eos=eos_token_id, criteria=stopping_criteria)
+            new = [tok(" Home." + QA_STOP + " Next", False)["input_ids"], tok(" On and on", False)["input_ids"]]
+            width = max(map(len, new))
+            return torch.cat([input_ids, torch.tensor([t + [257] * (width - len(t)) for t in new])], 1)
+
+    model = Model()
+    answers, n_truncated = chat_answers(model, tok, questions, prompt="qa")
+    assert answers == [["Home."], ["On and on"]] and n_truncated == 1
+    assert model.kwargs["eos"] == [258, 259] == eos_ids(model, tok)
+    stop = StopAtText(tok, QA_STOP, width=3)
+    rows = torch.tensor([tok("x\nQ:", False)["input_ids"] + tok("a\nQ:", False)["input_ids"],
+                         tok("x\nQ:", False)["input_ids"] + tok("abcd", False)["input_ids"]])
+    assert stop(rows, None).tolist() == [True, False]  # the prompt's own "\nQ:" does not count
