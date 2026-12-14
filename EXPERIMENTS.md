@@ -1,0 +1,12 @@
+# Experiments
+
+Each experiment is registered (committed) as `experiments/<id>/`:
+
+- `run.toml`: the config, with `run_root = "runs/<id>"` (anything not set is the default at the registering commit).
+- `README.md`: the status, the procedure (`scripts/pipeline.sh` with the config and the targets), and possibly, post-run, the outputs, costs, etc.
+
+The registering commit adds the entry (`git log --diff-filter=A -- experiments/<id>`). The run dir under `runs/<id>/` records the full config, the commit, the GPUs and the `torch` / `transformers` / `peft` versions in its `config.json`.
+
+| ID | Status | Targets | Notes |
+|---|---|---|---|
+| [timing1](experiments/timing1/README.md) | EXPLORATORY | 2 books (smallest, largest) | check time + memory per step, to estimate the full run |
