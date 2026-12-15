@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Fit the stats of every book in data_dir for weight and activation steering: one pass over each book's train
-chunks (its full text unless heldout), cached in cache_dir. answer.py (weight and activation) fits any stats not in
-the cache itself."""
+chunks (its full text unless heldout), cached in cache_dir and copied to <run_root>/stats. answer.py (weight and
+activation) fits any stats not in the cache itself."""
 from dataclasses import asdict
 
 from twin.config import parse_args

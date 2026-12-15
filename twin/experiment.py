@@ -16,6 +16,7 @@ import json
 import os
 import random
 import re
+import shutil
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -55,10 +56,14 @@ def stats_cache_key(cfg: Config, layers, data: AuthorData) -> tuple[str, dict]:
     return hasher.hexdigest()[:16], meta
 
 
+def stats_path(cfg: Config, key: str, cache_tag: str) -> Path:
+    return Path(cfg.cache_dir) / f"{_slug(cache_tag)}_{key}.pt"
+
+
 def get_stats(model, layers, data: AuthorData, cfg: Config, logger: RunLogger, pad_id: int,
               cache_tag: str) -> ActivationStats:
     key, meta = stats_cache_key(cfg, layers, data)
-    path = Path(cfg.cache_dir) / f"{_slug(cache_tag)}_{key}.pt"
+    path = stats_path(cfg, key, cache_tag)
     if path.exists():
         stats = ActivationStats.load(path)
         logger.log("stats_cache_hit", corpus=cache_tag, path=str(path), n_tokens=stats.n_tokens)
@@ -81,10 +86,18 @@ def stat_modules(model, cfg: Config) -> dict:
 
 
 def fit_stats(model, tokenizer, books: dict[str, AuthorData], cfg: Config, logger: RunLogger) -> dict:
-    """Every book's stats for both steering methods: one pass over each book not in the cache."""
+    """Every book's stats for both steering methods: one pass over each book not in the cache; copied to
+    <run_root>/stats."""
     modules = stat_modules(model, cfg)
-    return {name: get_stats(model, modules, book, cfg, logger, tokenizer.pad_token_id, name)
-            for name, book in books.items()}
+    stats = {name: get_stats(model, modules, book, cfg, logger, tokenizer.pad_token_id, name)
+             for name, book in books.items()}
+    out = Path(cfg.run_root) / "stats"
+    out.mkdir(parents=True, exist_ok=True)
+    for name, book in books.items():
+        path = stats_path(cfg, stats_cache_key(cfg, modules, book)[0], name)
+        for p in (path, path.with_suffix(".json")):
+            shutil.copy2(p, out / p.name)
+    return stats
 
 
 def load_bundle(path: str, cfg: Config) -> tuple[dict[str, AuthorData], dict]:
