@@ -266,14 +266,14 @@ def test_qa_answers_stop_before_the_next_question_or_at_the_end_of_turn(tokenize
             self.w = torch.nn.Parameter(torch.zeros(1))
 
         def generate(self, input_ids, eos_token_id, stopping_criteria, **kwargs):
-            self.kwargs = dict(eos=eos_token_id, criteria=stopping_criteria)
+            self.kwargs = dict(eos=eos_token_id, criteria=stopping_criteria, **kwargs)
             new = [tok(" Home." + QA_STOP + " Next", False)["input_ids"], tok(" On and on", False)["input_ids"]]
             width = max(map(len, new))
             return torch.cat([input_ids, torch.tensor([t + [257] * (width - len(t)) for t in new])], 1)
 
     model = Model()
-    answers, n_truncated = chat_answers(model, tok, questions, prompt="qa")
-    assert answers == [["Home."], ["On and on"]] and n_truncated == 1
+    answers, n_truncated = chat_answers(model, tok, questions, prompt="qa", repetition_penalty=1.1)
+    assert answers == [["Home."], ["On and on"]] and n_truncated == 1 and model.kwargs["repetition_penalty"] == 1.1
     assert model.kwargs["eos"] == [258, 259] == eos_ids(model, tok)
     stop = StopAtText(tok, QA_STOP, width=3)
     rows = torch.tensor([tok("x\nQ:", False)["input_ids"] + tok("a\nQ:", False)["input_ids"],

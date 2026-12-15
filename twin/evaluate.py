@@ -214,7 +214,8 @@ class StopAtText(StoppingCriteria):
 
 
 def chat_answers(model, tokenizer, questions: list[str], n: int = 1, max_new_tokens: int = 512,
-                 do_sample: bool = False, seed: int = 0, prompt: str = "chat") -> tuple[list[list[str]], int]:
+                 do_sample: bool = False, seed: int = 0, prompt: str = "chat",
+                 repetition_penalty: float = 1.0) -> tuple[list[list[str]], int]:
     """n answers per question (prompted as in chat_prompt_ids), all questions in one batch; an answer ends at an
     end-of-sequence or end-of-turn token, or with prompt="qa" before the next "Q:". Sampling uses Qwen3's suggested
     non-thinking settings. Returns the answers and how many ran into max_new_tokens."""
@@ -232,6 +233,7 @@ def chat_answers(model, tokenizer, questions: list[str], n: int = 1, max_new_tok
         out = model.generate(input_ids=input_ids, attention_mask=attention_mask, max_new_tokens=max_new_tokens,
                              do_sample=do_sample, temperature=0.7 if do_sample else None,
                              top_p=0.8 if do_sample else None, top_k=20 if do_sample else None,
+                             repetition_penalty=repetition_penalty,
                              pad_token_id=tokenizer.pad_token_id, eos_token_id=eos,
                              stopping_criteria=criteria)[:, width:]
         for i, row in enumerate(out):

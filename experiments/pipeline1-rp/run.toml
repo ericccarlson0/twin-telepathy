@@ -1,0 +1,12 @@
+run_root = "runs/pipeline1-rp"
+cache_dir = "runs/pipeline1/stats"
+
+[activation]
+layers = [16]
+strengths = [3.0]
+
+[lora]
+run_dir = "runs/pipeline1/lora"
+
+[answer]
+repetition_penalty = 1.1

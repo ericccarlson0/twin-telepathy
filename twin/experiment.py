@@ -354,7 +354,7 @@ def answer_questions(cfg: Config, model, tokenizer, questions: list[str]) -> Ans
     with capture as acts:
         answers, n_truncated = chat_answers(model, tokenizer, questions, cfg.answer.n_samples if gen else 1,
                                             cfg.answer.max_new_tokens if gen else 1, cfg.answer.do_sample, cfg.seed,
-                                            cfg.answer.prompt)
+                                            cfg.answer.prompt, cfg.answer.repetition_penalty)
     release_memory()
     return Answered(answers if gen else None, n_truncated if gen else None, acts or None)
 

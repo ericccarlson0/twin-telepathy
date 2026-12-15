@@ -51,6 +51,7 @@ class AnswerConfig:
     n_samples: int = 1  # answers per question
     do_sample: bool = False
     max_new_tokens: int = 1024
+    repetition_penalty: float = 1.0  # generate's (1.0: none)
     nll: bool = False  # the NLL sanity check (needs heldout)
     prompt: str = "chat"  # chat (the chat template, thinking off) or qa ("Q: <question>\nA:", for a base model)
     capture: bool = True  # save the residual stream at the prompts (pre-answer)
