@@ -14,3 +14,5 @@ A full experiment's `runs/<id>/` is kept in `gs://e4705-twin-results/runs/<id>/`
 | [timing1](experiments/timing1/README.md) | EXPLORATORY | 2 books (smallest, largest) | check time + memory per step, to estimate the full run |
 | [pipeline1](experiments/pipeline1/README.md) | COMPLETE | all 50 books | the first full run (all three methods) |
 | [pipeline1-base](experiments/pipeline1-base/README.md) | COMPLETE | all 50 books | pipeline1 with the base checkpoint (Q/A prompts; activation steering at L16, strength 3) |
+| [timing1-twin2k](experiments/timing1-twin2k/README.md) | EXPLORATORY | 5 people (of the panel) | check time + memory per step on Twin-2K, to estimate pipeline1-twin2k |
+| [pipeline1-twin2k](experiments/pipeline1-twin2k/README.md) | REGISTERED | the 64-person panel | pipeline1 on Twin-2K (choice answers; stats for 686 people; activation steering at L16, strength 3) |

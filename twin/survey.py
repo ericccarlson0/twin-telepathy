@@ -9,6 +9,7 @@ to parse are dropped."""
 from __future__ import annotations
 
 import hashlib
+import random
 import re
 from dataclasses import dataclass, field
 
@@ -199,3 +200,11 @@ def build_person_data(tokenizer, text: str, name: str, heldout_frac: float = 0.1
     seqs = [bos + p + a for p, a in zip(prompts, answers)]
     masks = [[0] * (len(bos) + len(p)) + [1] * len(a) for p, a in zip(prompts, answers)]
     return AuthorData(name, seqs, [], [name], masks), items
+
+
+def select_people(names: list[str], stats_frac: float, panel_size: int,
+                  seed: int) -> tuple[list[str], list[str]]:
+    """(stats set: a seeded `stats_frac` of `names`, panel: a seeded `panel_size` of the stats set)."""
+    stats_set = sorted(random.Random(seed).sample(sorted(names), round(stats_frac * len(names))))
+    eval_panel = sorted(random.Random(seed + 1).sample(stats_set, panel_size))
+    return stats_set, eval_panel

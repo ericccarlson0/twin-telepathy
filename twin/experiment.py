@@ -27,13 +27,13 @@ from peft import PeftModel
 
 from .activation import capture_prompts, normalize_vectors, random_like, residual_modules, steer, steering_vectors
 from .config import Config
-from .data import AuthorData, load_corpus, load_memoirs, make_batches, n_batches
+from .data import AuthorData, load_corpus, load_data, make_batches, n_batches
 from .evaluate import chat_answers, chat_prompt_ids, compare, compare_acc, evaluate_authors, evaluate_items, generate
 from .importance import ActivationStats, StatsPool, collect_activation_stats, combine_stats
 from .models import get_linear_layers, load_model, model_revision, release_memory, weights_checksum
 from .monitor import RunLogger
 from .weight_steering import apply_edit, compute_masks, random_masks_like
-from .survey import build_person_data, question_prompts
+from .survey import build_person_data, question_prompts, select_people
 
 
 STATS_VERSION = 2  # 2: ActivationStats also stores signed sum(x)
@@ -101,8 +101,8 @@ def fit_stats(model, tokenizer, books: dict[str, AuthorData], cfg: Config, logge
 
 
 def load_bundle(path: str, cfg: Config) -> tuple[dict[str, AuthorData], dict]:
-    """load_memoirs, checking that the bundle was tokenized for the model being steered."""
-    books, summary = load_memoirs(path, heldout=cfg.heldout)
+    """load_data (a memoir or survey bundle), checking that the bundle was tokenized for the model being steered."""
+    books, summary = load_data(path, heldout=cfg.heldout)
     expected = (cfg.model, cfg.revision or model_revision(cfg.model))
     if (summary["checkpoint"], summary["revision"]) != expected:
         raise ValueError(f"{path} was tokenized for {summary['checkpoint']}@{summary['revision']}, "
@@ -615,13 +615,6 @@ class SurveyConfig(Config):
     max_len: int = 512  # survey sequences
     mask_score: str = "ref"  # "ref": rank weights by their effect on question-only prompts; "contrast": on the stats
     questions: str = "all"  # question types whose answers count (stats, evaluation, reference prompts): "all", "choice"
-
-
-def select_people(names: list[str], stats_frac: float, panel_size: int,
-                  seed: int) -> tuple[list[str], list[str]]:
-    stats_set = sorted(random.Random(seed).sample(sorted(names), round(stats_frac * len(names))))
-    eval_panel = sorted(random.Random(seed + 1).sample(stats_set, panel_size))
-    return stats_set, eval_panel
 
 
 def _stats_rel_diff(a: ActivationStats, b: ActivationStats) -> dict:

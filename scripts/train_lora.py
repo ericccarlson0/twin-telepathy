@@ -1,7 +1,8 @@
 #!/usr/bin/env python
 """Train a LoRA adapter for each target on its train chunks (its full text unless heldout), one pass, one step per
-chunk, each chunk read after the previous one (context, not trained on) unless lora.context is false. The model and
-revision are the bundle's. Writes <lora.run_dir>/plan.json (checked on resume), <lora.run_dir>/adapters/<book ID>/
+chunk, each chunk read after the previous one (context, not trained on) unless lora.context is false; for a survey
+bundle, one step per answer, trained on the answer tokens after the question (context). The model and revision are
+the bundle's. --all: every book, or a survey bundle's targets. Writes <lora.run_dir>/plan.json (checked on resume), <lora.run_dir>/adapters/<book ID>/
 {adapter/, training.json} and a log in <lora.run_dir>/logs; targets with an adapter are skipped."""
 import json
 import shutil
@@ -11,7 +12,7 @@ from pathlib import Path
 import torch
 
 from twin.config import parse_args
-from twin.data import load_memoirs
+from twin.data import bundle_targets, load_data
 from twin.experiment import _summary_sha256
 from twin.lora import train_adapter
 from twin.models import load_model, release_memory
@@ -20,11 +21,12 @@ from twin.monitor import RunLogger
 
 def main():
     cfg, args = parse_args(__doc__)
-    books, summary = load_memoirs(cfg.data_dir, heldout=cfg.heldout)
+    books, summary = load_data(cfg.data_dir, heldout=cfg.heldout)
+    assert cfg.lora.context or summary.get("kind") != "survey", "a survey answer needs its question (lora.context)"
     cfg.revision = cfg.revision or summary["revision"]
     assert (cfg.model, cfg.revision) == (summary["checkpoint"], summary["revision"]), \
         f"{cfg.data_dir} was tokenized for {summary['checkpoint']}@{summary['revision']}"
-    targets = sorted(books) if args.all else args.target
+    targets = bundle_targets(books, summary) if args.all else args.target
     missing = [t for t in targets if t not in books]
     assert targets and not missing, f"targets not in {cfg.data_dir}: {missing[:5]}"
 

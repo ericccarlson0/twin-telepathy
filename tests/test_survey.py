@@ -229,3 +229,61 @@ def test_run_survey_targets_collects_ref_stats_once(llama, tokenizer, tmp_path):
     assert refs[0][0]["n_prompts"] == refs[0][0]["n_tokens"] > 0  # one (last) token per prompt
     diags = [json.loads(line) for line in (run_dirs[1] / "layers" / "masks_rho0.1.jsonl").read_text().splitlines()]
     assert all("ref_mean_absmean" in d for d in diags)
+
+
+def _survey_people(root, n=6):
+    for i in range(n):
+        (root / str(i)).mkdir(parents=True)
+        (root / str(i) / "wave1_3.txt").write_text(SURVEY.replace("Answer: 2 - 30-49", f"Answer: {1 + i % 3} - x"))
+
+
+def test_survey_bundle_stats_set_targets_and_answer_sequences(tokenizer, tmp_path):
+    from twin.data import bundle_targets, load_data
+    from twin.survey import select_people
+    from twin.survey_prep import prepare_survey
+
+    _survey_people(tmp_path / "people")
+    summary = prepare_survey(tmp_path / "b", tmp_path / "people", tokenizer, checkpoint="tiny", revision="local",
+                             tokenizer_sha256="x", stats_frac=0.5, panel_size=2)
+    people, loaded = load_data(tmp_path / "b")
+    stats_set, panel = select_people([str(i) for i in range(6)], 0.5, 2, 0)
+    assert sorted(people) == stats_set and bundle_targets(people, loaded) == panel == summary["targets"]
+    data, _ = build_person_data(tokenizer, SURVEY, "p", 0.0, questions="choice")
+    p = people[stats_set[0]]
+    assert len(p.train) == len(data.train) and p.heldout == [] and answer_text(tokenizer, p)[1:] == [" C", " A", " A", " C"]
+    with pytest.raises(ValueError):
+        load_data(tmp_path / "b", heldout=True)
+    (tmp_path / "b" / stats_set[0] / "wave1_3.txt").write_text(SURVEY)
+    with pytest.raises(ValueError):
+        load_data(tmp_path / "b")
+
+
+def test_answer_methods_on_a_survey_bundle(llama, tokenizer, tmp_path):
+    import json
+
+    import twin.experiment as ex
+    from twin.config import ActivationConfig, AnswerConfig
+    from twin.survey_prep import prepare_survey
+
+    class ChatTokenizer(type(tokenizer)):
+        def apply_chat_template(self, messages, add_generation_prompt, enable_thinking, return_dict):
+            return self(f"<u>{messages[0]['content']}<a>")["input_ids"]
+
+    _survey_people(tmp_path / "people")
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    summary = prepare_survey(tmp_path / "b", tmp_path / "people", tokenizer, checkpoint=str(model_dir),
+                             revision="local", tokenizer_sha256="x", stats_frac=0.5, panel_size=2)
+    cfg = ex.Config(model=str(model_dir), data_dir=str(tmp_path / "b"), batch_size=2,
+                    weight=WeightConfig(rho=[0.1], alpha=[0.1], beta=[0.1]),
+                    activation=ActivationConfig(layers=[1], strengths=[2.0]),
+                    answer=AnswerConfig(max_new_tokens=4, capture_layers=None),
+                    run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
+    questions = ["Who?"]
+    for method in (ex.answer_weight_targets, ex.answer_activation_targets):
+        run_dirs = method(cfg, llama, ChatTokenizer(), summary["targets"], questions)
+        assert len(run_dirs) == 2 and all((d / "answers.json").exists() for d in run_dirs)
+    vecs = __import__("torch").load(tmp_path / "runs" / "activation" / "vectors.pt", weights_only=True)
+    assert sorted(vecs[1]) == sorted(p["id"] for p in summary["people"])  # every person's vector, not only the targets'
+    assert len(list((tmp_path / "runs" / "stats").glob("*.pt"))) == 3
+    assert json.loads((run_dirs[0] / "data.json").read_text())["targets"] == summary["targets"]

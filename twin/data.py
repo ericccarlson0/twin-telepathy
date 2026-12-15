@@ -1,7 +1,9 @@
 """
 Memoirs: a bundle prepared by twin/memoir_prep.py (<root>/summary.json, <root>/<book-id>/{draft.txt, tokens.json,
 chunks.json}); see `load_memoirs`.
-Twin-2K-500 (and other raw text): <data_dir>/<name>/<doc>.txt (one directory per person); see `load_corpus`.
+Twin-2K-500 for the pipeline: a bundle prepared by twin/survey_prep.py (<root>/summary.json,
+<root>/<pid>/{wave1_3.txt, sequences.json}); see `load_survey`.
+Twin-2K-500 raw (and other raw text): <data_dir>/<name>/<doc>.txt (one directory per person); see `load_corpus`.
 """
 
 from __future__ import annotations
@@ -104,6 +106,44 @@ def load_memoirs(root: str | Path, verify_files: bool = True,
     if not books:
         raise ValueError(f"no books in {root}/summary.json")
     return books, summary
+
+
+def load_survey(root: str | Path, verify_files: bool = True) -> tuple[dict[str, AuthorData], dict]:
+    """Load a Twin-2K bundle prepared by twin/survey_prep.py; returns ({pid: AuthorData}, summary). train holds one
+    sequence per answer (the question, then the answer), train_masks the answer tokens; nothing is held out."""
+    root = Path(root)
+    summary = json.loads((root / "summary.json").read_text(encoding="utf-8"))
+    people: dict[str, AuthorData] = {}
+    for person in summary["people"]:
+        name = person["id"]
+        folder = root / name
+        if Path(name).name != name or name in {".", ".."} or name in people:
+            raise ValueError(f"invalid or repeated person ID: {name}")
+        if verify_files:
+            for key, file in (("survey", "wave1_3.txt"), ("sequences", "sequences.json")):
+                if _sha256(folder / file) != person[f"{key}_sha256"]:
+                    raise ValueError(f"{name}: {file} does not match summary.json (re-run twin.survey_prep)")
+        seqs = json.loads((folder / "sequences.json").read_text(encoding="utf-8"))
+        if len(seqs["seqs"]) != len(seqs["masks"]) or any(len(s) != len(m) for s, m in zip(seqs["seqs"], seqs["masks"])):
+            raise ValueError(f"{name}: sequences and masks differ in length")
+        people[name] = AuthorData(name, seqs["seqs"], [], [name], seqs["masks"])
+    if not people or not set(summary["targets"]) <= set(people):
+        raise ValueError(f"no people, or targets not among them, in {root}/summary.json")
+    return people, summary
+
+
+def load_data(root: str | Path, heldout: bool = False) -> tuple[dict[str, AuthorData], dict]:
+    """load_memoirs or load_survey, by the bundle's summary.json (a survey bundle holds nothing out)."""
+    if json.loads((Path(root) / "summary.json").read_text(encoding="utf-8")).get("kind") == "survey":
+        if heldout:
+            raise ValueError(f"{root} is a survey bundle: nothing is held out (set heldout=false)")
+        return load_survey(root)
+    return load_memoirs(root, heldout=heldout)
+
+
+def bundle_targets(books: dict, summary: dict) -> list[str]:
+    """--all: a survey bundle's targets, else every book."""
+    return summary.get("targets") or sorted(books)
 
 
 def load_corpus(data_dir: str | Path) -> dict[str, list[tuple[str, str]]]:

@@ -1,0 +1,9 @@
+data_dir = "data/twin2k-choice"
+run_root = "runs/pipeline1-twin2k"
+
+[activation]
+layers = [16]
+strengths = [3.0]
+
+[lora]
+run_dir = "runs/pipeline1-twin2k/lora"

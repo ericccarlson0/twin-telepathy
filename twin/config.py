@@ -62,8 +62,8 @@ class AnswerConfig:
 class Config:
     model: str = "Qwen/Qwen3-4B"
     revision: str | None = None  # None: the bundle's (the revision it was tokenized for)
-    data_dir: str = "data/memoirs"  # a bundle prepared by twin/memoir_prep.py
-    target: str = ""  # book ID (author--title)
+    data_dir: str = "data/memoirs"  # a bundle prepared by twin/memoir_prep.py or twin/survey_prep.py
+    target: str = ""  # book ID (author--title), or a person ID
     heldout: bool = False  # hold out each book's test chunks (for the NLL sanity check); else fit on the full text
     batch_size: int = 8
     eval_batch_size: int = 4
@@ -108,7 +108,7 @@ def parse_args(description: str, targets: bool = True, **extra) -> tuple[Config,
     ap.add_argument("--set", nargs="+", default=[], metavar="KEY=VALUE", help="e.g. heldout=true weight.rho=[0.01]")
     if targets:
         ap.add_argument("--target", nargs="+", default=[], help="book ID(s) (author--title) in data_dir")
-        ap.add_argument("--all", action="store_true", help="every book in data_dir")
+        ap.add_argument("--all", action="store_true", help="every book in data_dir (a survey bundle: its targets)")
     for flag, kwargs in extra.items():
         ap.add_argument(flag, **kwargs)
     args = ap.parse_args()

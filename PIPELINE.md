@@ -105,6 +105,8 @@ python scripts/answer.py                     --config run.toml --all   # --metho
 python scripts/nll_weight.py                 --config run.toml --all   # weight steering NLL check, with the random control
 ```
 
+For Twin-2K, `python -m twin.survey_prep data/twin2k-choice` produces a bundle for the same steps (`data_dir = "data/twin2k-choice"`): every person in it (the stats set) gets stats, and `--all` is its targets (a panel of the stats set). Note that each sequence is one question and its answer, and only the answer token is fit (stats) or trained on (LoRA).
+
 The fit and answer steps above are for the final interventions (no held-out text). For the sanity check, run them with `--set heldout=true answer.nll=true` and another `lora.run_dir` (and `nll_weight.py`, which always holds out). `run.toml` holds the one config (`twin.config.Config`: shared settings and the `[weight]`, `[activation]`, `[lora]` and `[answer]` sections); every run dir's `config.json` records all of it.
 
 Fitting costs, per book, one no-grad pass over the train split (shared by both steering methods) and one LoRA training pass. The masks and vectors are derived from the cached stats at answer time.

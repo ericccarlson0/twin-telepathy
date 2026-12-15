@@ -11,8 +11,10 @@ With answer.capture (default), each condition's residual stream at the prompts (
 answer.capture_layers (None: every layer), at each question's last prompt token and averaged over its tokens; recorded in
 the prefill, before any answer token) is saved too: activations.json in each run dir, pointing at activations/<condition>.pt.
 With --set answer.generate=false, only the pre-answer activations are collected (one forward pass per condition, no answers;
-run dirs <method>_activations_<target>)."""
+run dirs <method>_activations_<target>).
+--all: every book, or a survey bundle's targets."""
 from twin.config import parse_args
+from twin.data import bundle_targets
 from twin.experiment import (answer_activation_targets, answer_lora_targets, answer_questions, answer_weight_targets,
                              load_bundle, load_bundle_model, load_questions)
 
@@ -25,7 +27,7 @@ def main():
     assert cfg.answer.generate or cfg.answer.capture, "answer.generate and answer.capture are both off"
     questions = load_questions(cfg)
     model, tok = load_bundle_model(cfg)
-    targets = sorted(load_bundle(cfg.data_dir, cfg)[0]) if args.all else args.target
+    targets = bundle_targets(*load_bundle(cfg.data_dir, cfg)) if args.all else args.target
     base = answer_questions(cfg, model, tok, questions)
     for method, answer_targets in METHODS.items():  # lora last: it wraps the model
         if method in args.method:

@@ -69,6 +69,7 @@ Evaluate. etc.
 * `twin/lora.py` trains one LoRA adapter (Q/V) per book
 * `twin/memoir_clean.py` -> a reviewed `draft.txt`
 * `twin/memoir_prep.py` `data/memoirs/<author--title>/draft.txt` -> `tokens.json`, `chunks.json` (paragraph-aware chunks of <= 512 tokens) + `summary.json` (checkpoint revision and various hashes)
+* `twin/survey_prep.py` `data/twin2k/people/<pid>/wave1_3.txt` -> a pipeline bundle: the stats set (a subset of all of the people in Twin2K) with `sequences.json` (one sequence per answer, the answer masked; choice answers by default; nothing held out) + `summary.json` (revision, hashes, and the targets: a further subset, or panel, of the stats set)
 * `twin/data.py` loads the prepared data bundle
 * `twin/evaluate.py` per-chunk held-out NLL for every author, statistics (paired deltas, selectivity, AUROC, etc.)
 * `twin/survey.py` Twin-2K-500 survey text -> answer-masked training chunks + held-out question items
@@ -82,6 +83,7 @@ Evaluate. etc.
 ```
 python -m twin.memoir_prep data/memoirs
 python scripts/nll_weight.py --target benjamin-franklin--the-autobiography-of-benjamin-franklin
+python -m twin.survey_prep data/twin2k-choice   # Twin-2K for the pipeline (data_dir = "data/twin2k-choice"; --all = its targets)
 ```
 
 Each memoir has a bundle, and runs will refuse a bundle whose files are not reflected in `summary.json`; `data.json` in the run directory records the hashes of the bundle.
