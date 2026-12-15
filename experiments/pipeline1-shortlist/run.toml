@@ -1,0 +1,12 @@
+run_root = "runs/pipeline1-shortlist"
+cache_dir = "runs/pipeline1/stats"
+
+[activation]
+layers = [16]
+strengths = [3.0]
+
+[lora]
+run_dir = "runs/pipeline1/lora"
+
+[answer]
+questions_files = ["questions/local-shortlist-questions.txt"]

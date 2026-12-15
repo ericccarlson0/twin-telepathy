@@ -18,3 +18,5 @@ A full experiment's `runs/<id>/` is kept in `gs://e4705-twin-results/runs/<id>/`
 | [pipeline1-twin2k](experiments/pipeline1-twin2k/README.md) | REGISTERED | the 64-person panel | pipeline1 on Twin-2K (choice answers; stats for 686 people; activation steering at L16, strength 3) |
 | [pipeline1-rp](experiments/pipeline1-rp/README.md) | REGISTERED | all 50 books | pipeline1's answers with a repetition penalty of 1.1 (its stats and adapters; activation steering at L16, strength 3) |
 | [pipeline1-base-rp](experiments/pipeline1-base-rp/README.md) | REGISTERED | all 50 books | pipeline1-base's answers with a repetition penalty of 1.1 (its stats and adapters) |
+| [pipeline1-shortlist](experiments/pipeline1-shortlist/README.md) | REGISTERED | all 50 books | pipeline1's answers to the 14 shortlist questions (its stats and adapters; activation steering at L16, strength 3) |
+| [pipeline1-base-shortlist](experiments/pipeline1-base-shortlist/README.md) | REGISTERED | all 50 books | pipeline1-base's answers to the 14 shortlist questions (its stats and adapters; same settings) |
