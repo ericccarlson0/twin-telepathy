@@ -1,0 +1,11 @@
+run_root = "runs/pipeline1-gaas"
+
+[activation]
+layers = [16]
+strengths = [3.0]
+
+[gaas]
+k = [16]
+
+[answer]
+questions_files = ["questions/questions.txt", "questions/situational-questions.txt", "questions/local-shortlist-questions.txt"]

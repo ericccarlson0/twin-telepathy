@@ -20,3 +20,4 @@ A full experiment's `runs/<id>/` is kept in `gs://e4705-twin-results/runs/<id>/`
 | [pipeline1-base-rp](experiments/pipeline1-base-rp/README.md) | COMPLETE | all 50 books | pipeline1-base's answers with a repetition penalty of 1.1 (its stats and adapters) |
 | [pipeline1-shortlist](experiments/pipeline1-shortlist/README.md) | COMPLETE | all 50 books | pipeline1's answers to the 14 shortlist questions (its stats and adapters; activation steering at L16, strength 3) |
 | [pipeline1-base-shortlist](experiments/pipeline1-base-shortlist/README.md) | COMPLETE | all 50 books | pipeline1-base's answers to the 14 shortlist questions (its stats and adapters; same settings) |
+| [pipeline1-gaas](experiments/pipeline1-gaas/README.md) | COMPLETE | all 50 books | GAAS (k = 16, L16, strength 3) on all 53 questions (pipeline1's stats; timing1-gaas's gradients) |
