@@ -1,0 +1,11 @@
+model = "Qwen/Qwen3-4B-Base"
+data_dir = "data/memoirs-base"
+run_root = "runs/pipeline1-base-graded"
+cache_dir = "runs/pipeline1-base/stats"
+
+[weight]
+random_control = false  # pipeline1-base's (and pipeline1-base-shortlist's) random-mask answers are the same control
+
+[answer]
+prompt = "qa"
+questions_files = ["questions/questions.txt", "questions/situational-questions.txt", "questions/local-shortlist-questions.txt"]
