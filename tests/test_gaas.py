@@ -6,7 +6,8 @@ import torch
 from conftest import random_chunks
 from test_activation import QUESTIONS, _chat_tokenizer
 from test_memoirs import _bundle
-from twin.activation import collect_gradient_stats, gradient_aligned, residual_modules, steer
+from twin.activation import (collect_gradient_stats, gradient_aligned, paired_differences, residual_modules,
+                             steer)
 from twin.data import make_batches
 from twin.importance import collect_activation_stats
 
@@ -82,6 +83,16 @@ def test_gradient_aligned_projects_onto_top_components_and_matches_the_norm():
     torch.testing.assert_close(v2, (expected / expected.norm() * mu.norm()).float(), rtol=1e-4, atol=1e-5)
     with pytest.raises(AssertionError):
         gradient_aligned(mu, grad, chunk_means[:2], 2)
+
+
+def test_paired_differences_average_repeats_and_drop_unshared_questions():
+    rows = {"a": torch.tensor([[1.0, 0], [3.0, 0], [0, 5.0], [7.0, 7.0]]), "b": torch.tensor([[0, 1.0], [0, 2.0]]),
+            "c": torch.tensor([[4.0, 4.0]])}
+    keys = {"a": ["q", "q", "r", "s"], "b": ["q", "r"], "c": ["q"]}
+    d = paired_differences(rows, keys)
+    torch.testing.assert_close(d["a"], torch.tensor([[2 - 2.0, 0 - 2.5], [0, 5.0 - 2]]))  # q: mean of its two rows
+    torch.testing.assert_close(d["b"], torch.tensor([[0 - 3.0, 1 - 2.0], [0, 2.0 - 5]]))
+    torch.testing.assert_close(d["c"], torch.tensor([[4 - 1.0, 4 - 0.5]]))
 
 
 def test_gaas_answers_steer_with_the_saved_vectors(llama, tokenizer, tmp_path):

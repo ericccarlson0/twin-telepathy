@@ -26,7 +26,8 @@ import torch
 from peft import PeftModel
 
 from .activation import (GradStats, capture_prompts, collect_gradient_stats, contrast, gradient_aligned,
-                         normalize_vectors, random_like, residual_modules, steer, steering_vectors)
+                         normalize_vectors, paired_differences, random_like, residual_modules, steer,
+                         steering_vectors)
 from .config import Config
 from .data import AuthorData, load_corpus, load_data, make_batches, n_batches
 from .evaluate import chat_answers, chat_prompt_ids, compare, compare_acc, evaluate_authors, evaluate_items, generate
@@ -134,10 +135,20 @@ def fit_grads(model, tokenizer, books: dict[str, AuthorData], cfg: Config, logge
     return grads
 
 
-def gaas_vectors(cfg: Config, model, tokenizer, books: dict[str, AuthorData], logger: RunLogger) -> dict[int, Path]:
+def gaas_books(books: dict[str, AuthorData], summary: dict) -> tuple[dict[str, AuthorData], bool]:
+    """(GAAS's books, paired): every book of a memoir bundle; a survey bundle's targets alone (each contrasted with
+    the others, which also pair its questions)."""
+    if summary.get("kind") != "survey":
+        return books, False
+    return {n: books[n] for n in summary["targets"]}, True
+
+
+def gaas_vectors(cfg: Config, model, tokenizer, books: dict[str, AuthorData], logger: RunLogger,
+                 paired: bool = False) -> dict[int, Path]:
     """For each gaas.k, every book's GAAS vector at each activation.layers: its contrastive gradient (its mean
     log-likelihood gradient minus the unweighted mean over the other books') projected onto the top-k principal
-    directions of its centered chunk means, rescaled to the norm of its difference-of-means vector (before
+    directions of its centered chunk means (`paired`, for a survey: of its per-question differences from the others,
+    paired by the question's tokens), rescaled to the norm of its difference-of-means vector (before
     activation.normalize, which answering applies). Fits any stats and gradients not in the cache. Saved to
     <run_root>/gaas/vectors_k<k>.pt, {layer: {book ID: vector}} (the activation.vecs format)."""
     layers = cfg.activation.layers
@@ -146,9 +157,13 @@ def gaas_vectors(cfg: Config, model, tokenizer, books: dict[str, AuthorData], lo
     del stats
     grads = fit_grads(model, tokenizer, books, cfg, logger)
     gs = {L: contrast({n: g.grad_mean(L) for n, g in grads.items()}) for L in layers}
+    rows = {L: {n: g.chunk_means[L] for n, g in grads.items()} for L in layers}
+    if paired:
+        keys = {n: [tuple(s[:m.index(1)]) for s, m in zip(b.train, b.train_masks)] for n, b in books.items()}
+        rows = {L: paired_differences(rows[L], keys) for L in layers}
     paths = {}
     for k in cfg.gaas.k:
-        vecs = {L: {n: gradient_aligned(mus[L][n], gs[L][n], grads[n].chunk_means[L], k) for n in books}
+        vecs = {L: {n: gradient_aligned(mus[L][n], gs[L][n], rows[L][n], k) for n in books}
                 for L in layers}
         paths[k] = Path(cfg.run_root) / "gaas" / f"vectors_k{k}.pt"
         paths[k].parent.mkdir(parents=True, exist_ok=True)
@@ -606,10 +621,11 @@ def answer_gaas_targets(cfg: Config, model, tokenizer, targets: list[str], quest
                         base: tuple[list, int] | None = None) -> list[Path]:
     """answer_activation_targets with each gaas.k's GAAS vectors (gaas_vectors; logged in <run_root>/<stamp>_gaas),
     in run dirs gaas_k<k>_answers_<target>; the random control only with gaas.random_control (it would repeat
-    activation steering's: a direction seeded by layer, and the same mean norm)."""
-    books, _ = load_bundle(cfg.data_dir, cfg)
+    activation steering's: a direction seeded by layer, and the same mean norm). The books are gaas_books'."""
+    books, paired = gaas_books(*load_bundle(cfg.data_dir, cfg))
+    assert set(targets) <= set(books), "GAAS on a survey steers toward its targets only"
     logger = RunLogger(cfg.run_root, "gaas", asdict(cfg))
-    paths = gaas_vectors(cfg, model, tokenizer, books, logger)
+    paths = gaas_vectors(cfg, model, tokenizer, books, logger, paired)
     logger.log("done", run_dir=str(logger.dir))
     logger.close()
     del books

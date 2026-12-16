@@ -77,6 +77,9 @@ The top-k principal directions of the book's per-chunk mean activations (each ch
 **D20. Projection Rank.**
 k = 16 and k = 32, each answered as its own condition set. The paper selects k on a validation set; we have none.
 
+**D22. GAAS on Twin-2K: Paired Subspace, Targets as the Contrast Set.**
+On a survey bundle, the subspace is the top-k principal directions of the target's per-question differences: their activation at their answer (repeated answers to a question averaged) minus the unweighted mean of the others' to the same question (paired by the question's tokens; questions no one else answered are dropped), centered. The contrast set (gradient, subspace and difference-of-means norm) is the bundle's targets (each target against the other 63); GAAS needs gradients for the 64 targets only.
+
 ## Weight Steering
 
 **D21. Graded Edit Strength.**

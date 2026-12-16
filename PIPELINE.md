@@ -109,7 +109,7 @@ For Twin-2K, `python -m twin.survey_prep data/twin2k-choice` produces a bundle f
 
 The fit and answer steps above are for the final interventions (no held-out text). For the sanity check, run them with `--set heldout=true answer.nll=true` and another `lora.run_dir` (and `nll_weight.py`, which always holds out). `run.toml` holds the one config (`twin.config.Config`: shared settings and the `[weight]`, `[activation]`, `[lora]` and `[answer]` sections); every run dir's `config.json` records all of it.
 
-Fitting costs, per book, one no-grad pass over the train split (shared by both steering methods), one gradient pass for gradient-aligned activation steering (GAAS; `fit_stats.py --no-grads` skips it), and one LoRA training pass. The masks and vectors are derived from the cached stats at answer time.
+Fitting costs, per book, one no-grad pass over the train split (shared by both steering methods), one gradient pass for gradient-aligned activation steering (GAAS; for a survey, the targets only; `fit_stats.py --no-grads` skips it), and one LoRA training pass. The masks and vectors are derived from the cached stats at answer time.
 
 ## Next
 

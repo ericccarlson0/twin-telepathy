@@ -262,7 +262,9 @@ def test_answer_methods_on_a_survey_bundle(llama, tokenizer, tmp_path):
     import json
 
     import twin.experiment as ex
-    from twin.config import ActivationConfig, AnswerConfig
+    from dataclasses import replace
+
+    from twin.config import ActivationConfig, AnswerConfig, GaasConfig
     from twin.survey_prep import prepare_survey
 
     class ChatTokenizer(type(tokenizer)):
@@ -287,3 +289,13 @@ def test_answer_methods_on_a_survey_bundle(llama, tokenizer, tmp_path):
     assert sorted(vecs[1]) == sorted(p["id"] for p in summary["people"])  # every person's vector, not only the targets'
     assert len(list((tmp_path / "runs" / "stats").glob("*.pt"))) == 3
     assert json.loads((run_dirs[0] / "data.json").read_text())["targets"] == summary["targets"]
+    # GAAS: the targets alone are the contrast set (gradients for them only; their stats from the cache)
+    run_dirs = ex.answer_gaas_targets(replace(cfg, gaas=GaasConfig(k=[1])), llama, ChatTokenizer(),
+                                      summary["targets"], questions)
+    assert len(run_dirs) == 2
+    events = [json.loads(line) for line in next((tmp_path / "runs").glob("*_gaas")).joinpath(
+        "events.jsonl").read_text().splitlines()]
+    assert sorted(e["corpus"] for e in events if e["event"] == "grads_collected") == sorted(summary["targets"])
+    assert not any(e["event"] == "stats_collected" for e in events)
+    vecs = __import__("torch").load(tmp_path / "runs" / "gaas" / "vectors_k1.pt", weights_only=True)
+    assert sorted(vecs[1]) == sorted(summary["targets"])

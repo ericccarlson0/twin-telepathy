@@ -1,10 +1,12 @@
 """Activation steering: add strength * (target's mean residual stream - other authors' mean) to a decoder layer's
 output, at every position. Gradient-aligned activation steering (GAAS, arXiv:2612.10211) adds instead the contrastive
-gradient of the target's log-likelihood, projected onto the top principal directions of the target's chunk means."""
+gradient of the target's log-likelihood, projected onto the top principal directions of the target's chunk means
+(or, for a survey, of its per-question differences from the other people: paired_differences)."""
 
 from __future__ import annotations
 
 import zlib
+from collections import defaultdict
 from collections.abc import Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -200,13 +202,32 @@ def collect_gradient_stats(model: nn.Module, layers: list[int], batches: Iterabl
     return out
 
 
-def gradient_aligned(mu: torch.Tensor, grad: torch.Tensor, chunk_means: torch.Tensor, k: int) -> torch.Tensor:
+def paired_differences(rows: dict[str, torch.Tensor], keys: dict[str, list]) -> dict[str, torch.Tensor]:
+    """{name: [keys, d]}: per key (a question), name's mean row minus the unweighted mean over the other names'
+    (keys no other name has are dropped). rows[name] [n, d] is keyed row by row by keys[name]."""
+    means = {}
+    for n, x in rows.items():
+        groups = defaultdict(list)
+        for i, key in enumerate(keys[n]):
+            groups[key].append(i)
+        means[n] = {key: x[i].double().mean(0) for key, i in groups.items()}
+    total, count = {}, defaultdict(int)
+    for m in means.values():
+        for key, v in m.items():
+            total[key] = total.get(key, 0) + v
+            count[key] += 1
+    return {n: torch.stack([v - (total[key] - v) / (count[key] - 1) for key, v in m.items() if count[key] > 1]).float()
+            for n, m in means.items()}
+
+
+def gradient_aligned(mu: torch.Tensor, grad: torch.Tensor, rows: torch.Tensor, k: int) -> torch.Tensor:
     """The GAAS vector (arXiv:2612.10211, eqs. 18-19): `grad` projected onto the top-k principal directions of the
-    centered `chunk_means` [chunks, d] (the target's contrastive differences, up to a constant that centering
-    removes), rescaled to the norm of `mu` (the difference-of-means vector), so strengths stay comparable."""
-    x = chunk_means.double()
+    centered `rows` [n, d] (the target's contrastive differences: paired_differences, or a book's chunk means, the
+    same up to a constant that centering removes), rescaled to the norm of `mu` (the difference-of-means vector), so
+    strengths stay comparable."""
+    x = rows.double()
     x = x - x.mean(0)
-    assert k < len(x), f"k={k} needs more than {len(x)} chunks"
+    assert k < len(x), f"k={k} needs more than {len(x)} rows"
     v = torch.linalg.svd(x, full_matrices=False).Vh[:k]
     p = v.T @ (v @ grad.double())
     return (p * (mu.double().norm() / p.norm())).float()
