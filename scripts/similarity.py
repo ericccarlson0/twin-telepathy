@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """CKA and RSA between the interventions' induced activations, over authors (twin/similarity.py), from the run dirs
-with activations.json under --runs (e.g. runs/acts1, runs/pipeline1-base). For each position (mean, last) and pooling
+with activations.json under --runs (e.g. runs/pipeline1, runs/pipeline1-base). For each position (mean, last) and pooling
 over questions (average: the main result; concatenate: a check), writes to --out (default <runs>/similarity):
   similarity.csv          every pair of conditions: value, permutation p over books, 95% bootstrap interval over questions
   norms.csv               each condition's induced activation sizes (delta, shared by all books, per author)
