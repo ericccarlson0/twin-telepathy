@@ -1,0 +1,36 @@
+# One table per method. `glob` matches the answers.json files of a run (one per book);
+# `condition` is the key of the personalized answers in each file, `baseline` (default "base")
+# the key of the unmodified model's answers. Only questions present in every source are used.
+[sources.lora]
+glob = "runs/pipeline1-base/*_lora_answers_*/answers.json"
+condition = "lora"
+
+[sources.activation]
+glob = "runs/pipeline1-base/*_activation_answers_*/answers.json"
+condition = "L16_s3_contrastive"
+
+[sources.weight]
+glob = "runs/pipeline1-base/*_weight_answers_*/answers.json"
+condition = "rho0.01_a0.1_b0.1_contrastive"
+
+[sources.gaas]
+glob = "runs/pipeline1-base-gaas/*_gaas_k16_answers_*/answers.json"
+condition = "L16_s3_contrastive"
+
+[discovery]
+questions = 0     # 0 = every shared question; n = a random sample of n
+books = 5         # random books per question; each contributes one answer per method
+batch_size = 24   # answers per judge call (the baseline answers are added to every batch)
+seed = 4705
+
+[consolidation]
+max_factors = 12
+
+[scoring]
+books = 0         # 0 = every book; n = a random sample of n (a cheaper pilot)
+seed = 4705
+
+[judge]
+model = "claude-opus-5-5"
+effort = "medium"
+workers = 8
