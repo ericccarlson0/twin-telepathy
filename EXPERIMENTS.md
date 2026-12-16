@@ -23,3 +23,4 @@ A full experiment's `runs/<id>/` is kept in `gs://e4705-twin-results/runs/<id>/`
 | [pipeline1-gaas](experiments/pipeline1-gaas/README.md) | COMPLETE | all 50 books | GAAS (k = 16, L16, strength 3) on all 53 questions (pipeline1's stats; timing1-gaas's gradients) |
 | [pipeline1-base-graded](experiments/pipeline1-base-graded/README.md) | COMPLETE | all 50 books | pipeline1-base's weight steering with the graded edit (D21) on all 53 questions (pipeline1-base's stats) |
 | [pipeline1-base-s4](experiments/pipeline1-base-s4/README.md) | COMPLETE | all 50 books | pipeline1-base's activation steering at L16, strength 4, on all 53 questions (pipeline1-base's stats) |
+| [pipeline1-base-gaas](experiments/pipeline1-base-gaas/README.md) | COMPLETE | all 50 books | pipeline1-gaas on Qwen3-4B-Base: GAAS (k = 16, L16, strength 3) on all 53 questions (pipeline1-base's stats; its own gradient pass) |
