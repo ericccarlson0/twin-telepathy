@@ -220,6 +220,27 @@ def silhouette(dist: torch.Tensor, labels: list[int]) -> float:
     return sum(scores) / len(scores)
 
 
+def top_scores(k: torch.Tensor, n: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """The books' scores on the top `n` PCs of a centered Gram matrix: (orthonormal [books, n], variance fractions)."""
+    values, vectors = torch.linalg.eigh(k)
+    return vectors[:, -n:].flip(-1), values[-n:].flip(-1) / values.sum()
+
+
+def principal_cosines(ua: torch.Tensor, ub: torch.Tensor) -> torch.Tensor:
+    """Cosines of the principal angles between the column spaces of orthonormal ua and ub (canonical correlations
+    between the two sets of scores), largest first; ub may be a batch."""
+    return torch.linalg.svdvals(ua.T @ ub)
+
+
+def principal_angles_p(ua: torch.Tensor, ub: torch.Tensor, n_perm: int,
+                       generator: torch.Generator) -> tuple[list[float], list[float]]:
+    """(the cosines, a permutation p for each: ub's books shuffled)."""
+    observed = principal_cosines(ua, ub)
+    perm = torch.rand(n_perm, ub.shape[0], generator=generator).argsort(-1)
+    null = principal_cosines(ua, ub[perm])
+    return observed.tolist(), ((1 + (null >= observed).sum(0)) / (1 + n_perm)).tolist()
+
+
 def write_csv(path: str | Path, rows: list[dict]):
     with open(path, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0]))

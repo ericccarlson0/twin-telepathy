@@ -30,6 +30,9 @@ No within-method reliability (split-half over questions). No author-matching tes
 ### Clusters (Within-Method).
 On the cosine distances between books (books as rows, all questions, each position and pooling): reliability of the distances over random halves of the questions (Spearman-Brown), then average-linkage clusters for k = 2..8 with silhouette and stability (ARI between the halves' clusterings), and each book's nearest neighbors. Code: `scripts/author_clusters.py`. Note that the average linkage, silhouette and split-half ARI were sensible defaults, not strong decisions (feel free to edit).
 
+### Principal Angles (Shared Factors Between Methods).
+To see which factors methods share (as e.g. CKA is dominated by each method's top factor), compare top-k: the books' scores on each condition's top k PCs (of the centered Gram), and the cosines of the principal angles between two conditions' score subspaces (canonical correlations). k = 3 (the most components that replicate over split halves in every condition). Code: `scripts/principal_angles.py`.
+
 ### Known Limits.
 - With the chat template (pipeline1), most of a prompt's tokens are the template's and the same for every question, so `mean` is dominated by them: the books' geometry hardly changes between questions (median CKA between single questions 0.82 for LoRA, against 0.21 with the base model's Q/A prompts).
 - CKA and RSA ignore scale, although the methods' delta sizes differ several-fold (`norms.csv`).

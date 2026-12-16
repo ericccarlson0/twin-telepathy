@@ -129,3 +129,18 @@ def test_average_linkage_ari_and_silhouette_on_two_blobs():
     assert ari(labels[2], [0] * 6 + [1] * 4) == pytest.approx(1.0)
     assert ari([0, 0, 1, 1], [1, 1, 0, 0]) == pytest.approx(1.0) and ari([0, 1, 0, 1], [0, 0, 1, 1]) < 0
     assert silhouette(dist, labels[2]) > 0.8
+
+
+def test_principal_angles_find_shared_factors():
+    from twin.similarity import principal_angles_p, top_scores
+
+    g = torch.Generator().manual_seed(7)
+    shared, a_only, b_only = (torch.randn(50, 1, generator=g, dtype=torch.float64) for _ in range(3))
+    noise = lambda: 0.1 * torch.randn(50, 200, generator=g, dtype=torch.float64)
+    xa = torch.cat([5 * shared, 3 * a_only], 1) @ torch.randn(2, 200, generator=g, dtype=torch.float64) + noise()
+    xb = torch.cat([4 * shared, 3 * b_only], 1) @ torch.randn(2, 200, generator=g, dtype=torch.float64) + noise()
+    (ua, fa), (ub, _) = top_scores(_gram(xa), 2), top_scores(_gram(xb), 2)
+    torch.testing.assert_close(ua.T @ ua, torch.eye(2, dtype=torch.float64))
+    assert fa.sum() > 0.9 and fa[0] >= fa[1]
+    cos, p = principal_angles_p(ua, ub, 1000, g)
+    assert cos[0] > 0.95 and p[0] < 0.01 and cos[1] < cos[0]
