@@ -1,9 +1,11 @@
 #!/usr/bin/env python
 """Answer open-ended questions (one per line in each of answer.questions_files; chat template, thinking off) with each
-target's intervention for each --method (default: all three), plus the unsteered model (answered once, for every
+target's intervention for each --method (default: all four), plus the unsteered model (answered once, for every
 method):
 weight (the contrastive weight edit),
-activation (the steering vector at each layer and strength), and
+activation (the steering vector at each layer and strength),
+gaas (gradient-aligned activation steering: the same, with each gaas.k's GAAS vector; run dirs
+gaas_k<k>_answers_<target>), and
 lora (the adapter in lora.run_dir);
 see the answer_*_targets functions in twin/experiment.py.
 Writes answers.json in each target's run dir (<method>_answers_<target>)
@@ -15,10 +17,11 @@ run dirs <method>_activations_<target>).
 --all: every book, or a survey bundle's targets."""
 from twin.config import parse_args
 from twin.data import bundle_targets
-from twin.experiment import (answer_activation_targets, answer_lora_targets, answer_questions, answer_weight_targets,
-                             load_bundle, load_bundle_model, load_questions)
+from twin.experiment import (answer_activation_targets, answer_gaas_targets, answer_lora_targets, answer_questions,
+                             answer_weight_targets, load_bundle, load_bundle_model, load_questions)
 
-METHODS = {"weight": answer_weight_targets, "activation": answer_activation_targets, "lora": answer_lora_targets}
+METHODS = {"weight": answer_weight_targets, "activation": answer_activation_targets, "gaas": answer_gaas_targets,
+           "lora": answer_lora_targets}
 
 
 def main():

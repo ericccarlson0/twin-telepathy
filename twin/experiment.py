@@ -25,7 +25,8 @@ import numpy as np
 import torch
 from peft import PeftModel
 
-from .activation import capture_prompts, normalize_vectors, random_like, residual_modules, steer, steering_vectors
+from .activation import (GradStats, capture_prompts, collect_gradient_stats, contrast, gradient_aligned,
+                         normalize_vectors, random_like, residual_modules, steer, steering_vectors)
 from .config import Config
 from .data import AuthorData, load_corpus, load_data, make_batches, n_batches
 from .evaluate import chat_answers, chat_prompt_ids, compare, compare_acc, evaluate_authors, evaluate_items, generate
@@ -98,6 +99,64 @@ def fit_stats(model, tokenizer, books: dict[str, AuthorData], cfg: Config, logge
         for p in (path, path.with_suffix(".json")):
             shutil.copy2(p, out / p.name)
     return stats
+
+
+def get_grads(model, data: AuthorData, cfg: Config, logger: RunLogger, pad_id: int, cache_tag: str) -> GradStats:
+    """GAAS's gradient pass over a book's train chunks at activation.layers (collect_gradient_stats), cached like the
+    stats (keyed by grad.<layer>)."""
+    layers = cfg.activation.layers
+    key, meta = stats_cache_key(cfg, [f"grad.{L}" for L in layers], data)
+    path = stats_path(cfg, key, cache_tag)
+    if path.exists():
+        grads = GradStats.load(path)
+        logger.log("grads_cache_hit", corpus=cache_tag, path=str(path), n_predicted=grads.n_predicted)
+        return grads
+    bs = cfg.gaas.batch_size
+    grads = collect_gradient_stats(model, layers, make_batches(data.train, bs, pad_id, data.train_masks),
+                                   desc=f"grads:{cache_tag}", total=n_batches(data.train, bs))
+    release_memory()
+    grads.save(path)
+    meta.update(corpus=cache_tag, n_chunks=len(data.train), n_predicted=grads.n_predicted)
+    path.with_suffix(".json").write_text(json.dumps(meta, indent=2))
+    logger.log("grads_collected", corpus=cache_tag, n_predicted=grads.n_predicted, path=str(path))
+    return grads
+
+
+def fit_grads(model, tokenizer, books: dict[str, AuthorData], cfg: Config, logger: RunLogger) -> dict[str, GradStats]:
+    """Every book's GradStats (one gradient pass over each book not in the cache); copied to <run_root>/stats."""
+    grads = {name: get_grads(model, book, cfg, logger, tokenizer.pad_token_id, name) for name, book in books.items()}
+    out = Path(cfg.run_root) / "stats"
+    out.mkdir(parents=True, exist_ok=True)
+    for name, book in books.items():
+        path = stats_path(cfg, stats_cache_key(cfg, [f"grad.{L}" for L in cfg.activation.layers], book)[0], name)
+        for p in (path, path.with_suffix(".json")):
+            shutil.copy2(p, out / p.name)
+    return grads
+
+
+def gaas_vectors(cfg: Config, model, tokenizer, books: dict[str, AuthorData], logger: RunLogger) -> dict[int, Path]:
+    """For each gaas.k, every book's GAAS vector at each activation.layers: its contrastive gradient (its mean
+    log-likelihood gradient minus the unweighted mean over the other books') projected onto the top-k principal
+    directions of its centered chunk means, rescaled to the norm of its difference-of-means vector (before
+    activation.normalize, which answering applies). Fits any stats and gradients not in the cache. Saved to
+    <run_root>/gaas/vectors_k<k>.pt, {layer: {book ID: vector}} (the activation.vecs format)."""
+    layers = cfg.activation.layers
+    stats = fit_stats(model, tokenizer, books, cfg, logger)
+    mus = {L: steering_vectors(stats, L, normalize=False) for L in layers}
+    del stats
+    grads = fit_grads(model, tokenizer, books, cfg, logger)
+    gs = {L: contrast({n: g.grad_mean(L) for n, g in grads.items()}) for L in layers}
+    paths = {}
+    for k in cfg.gaas.k:
+        vecs = {L: {n: gradient_aligned(mus[L][n], gs[L][n], grads[n].chunk_means[L], k) for n in books}
+                for L in layers}
+        paths[k] = Path(cfg.run_root) / "gaas" / f"vectors_k{k}.pt"
+        paths[k].parent.mkdir(parents=True, exist_ok=True)
+        torch.save(vecs, paths[k])
+        logger.log("gaas_vectors", k=k, path=str(paths[k]), sha256=_sha256(paths[k]),
+                   cos_dim={L: float(np.mean([torch.cosine_similarity(vecs[L][n], mus[L][n], 0).item()
+                                              for n in books])) for L in layers})
+    return paths
 
 
 def load_bundle(path: str, cfg: Config) -> tuple[dict[str, AuthorData], dict]:
@@ -461,7 +520,7 @@ def _log_eval(logger: RunLogger, condition: str, cmp: dict):
 
 
 def answer_activation_targets(cfg: Config, model, tokenizer, targets: list[str], questions: list[str],
-                              base: tuple[list, int] | None = None) -> list[Path]:
+                              base: tuple[list, int] | None = None, method: str = "activation") -> list[Path]:
     """Answers from the unsteered model (`base`, else answered here) and with each target's activation steering vector
     added at each activation.layers and activation.strengths. A target's vector is its mean residual stream over its
     train chunks minus the unweighted mean over the other books (stats not in the cache are fit first), rescaled to the
@@ -470,7 +529,8 @@ def answer_activation_targets(cfg: Config, model, tokenizer, targets: list[str],
     and reused for every target). Computed vectors (every book's, as steered with before the strength) are saved once
     to <run_root>/activation/vectors.pt, {layer: {book ID: vector}} (the activation.vecs format); each run dir's
     "vectors" event records the file and its sha256. One run dir per target, with answers.json, and with answer.nll
-    (and heldout) results.json: every book's held-out NLL under each condition, against the unsteered model."""
+    (and heldout) results.json: every book's held-out NLL under each condition, against the unsteered model.
+    `method` names the run dirs (<method>_answers_<target>)."""
     act, nll = cfg.activation, cfg.answer.nll
     assert cfg.heldout or not nll, "answer.nll needs heldout"
     books, summary = load_bundle(cfg.data_dir, cfg)
@@ -498,7 +558,7 @@ def answer_activation_targets(cfg: Config, model, tokenizer, targets: list[str],
     shared = {}
     run_dirs = []
     for i, t in enumerate(targets):
-        logger = _answer_logger(cfg, "activation", t, summary)
+        logger = _answer_logger(cfg, method, t, summary)
         if i == 0:
             logger.log("answered", condition="base", n_truncated=base.n_truncated)
         if given is not None:
@@ -539,6 +599,25 @@ def answer_activation_targets(cfg: Config, model, tokenizer, targets: list[str],
         logger.log("done", run_dir=str(logger.dir))
         logger.close()
         run_dirs.append(logger.dir)
+    return run_dirs
+
+
+def answer_gaas_targets(cfg: Config, model, tokenizer, targets: list[str], questions: list[str],
+                        base: tuple[list, int] | None = None) -> list[Path]:
+    """answer_activation_targets with each gaas.k's GAAS vectors (gaas_vectors; logged in <run_root>/<stamp>_gaas),
+    in run dirs gaas_k<k>_answers_<target>; the random control only with gaas.random_control (it would repeat
+    activation steering's: a direction seeded by layer, and the same mean norm)."""
+    books, _ = load_bundle(cfg.data_dir, cfg)
+    logger = RunLogger(cfg.run_root, "gaas", asdict(cfg))
+    paths = gaas_vectors(cfg, model, tokenizer, books, logger)
+    logger.log("done", run_dir=str(logger.dir))
+    logger.close()
+    del books
+    base = base or answer_questions(cfg, model, tokenizer, questions)
+    run_dirs = []
+    for k, path in paths.items():
+        sub = replace(cfg, activation=replace(cfg.activation, vecs=str(path), random_control=cfg.gaas.random_control))
+        run_dirs += answer_activation_targets(sub, model, tokenizer, targets, questions, base, method=f"gaas_k{k}")
     return run_dirs
 
 

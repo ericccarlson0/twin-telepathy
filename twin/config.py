@@ -1,5 +1,5 @@
 """One config for the pipeline: shared settings, plus a section per method and one for answering.
-Read from a TOML file (sections [weight], [activation], [lora], [answer]) with `--set key=value` overrides."""
+Read from a TOML file (sections [weight], [activation], [gaas], [lora], [answer]) with `--set key=value` overrides."""
 
 from __future__ import annotations
 
@@ -32,6 +32,15 @@ class ActivationConfig:
     normalize: bool = True  # rescale each book's vector to the mean norm over books
     random_control: bool = True
     vecs: str | None = None  # torch file {layer: {book ID or author: vector}} to use instead of computed vectors
+
+
+@dataclass
+class GaasConfig:
+    """Gradient-aligned activation steering: steered at activation.layers and activation.strengths, like activation
+    steering (and, with activation.normalize, normalized the same way)."""
+    k: list[int] = field(default_factory=lambda: [16, 32])  # projection ranks (each answered as its own method)
+    batch_size: int = 2  # of the gradient pass
+    random_control: bool = False  # the same direction and norm as activation steering's control (answered there)
 
 
 @dataclass
@@ -78,11 +87,13 @@ class Config:
     cache_dir: str = ".cache/stats"
     weight: WeightConfig = field(default_factory=WeightConfig)
     activation: ActivationConfig = field(default_factory=ActivationConfig)
+    gaas: GaasConfig = field(default_factory=GaasConfig)
     lora: LoraConfig = field(default_factory=LoraConfig)
     answer: AnswerConfig = field(default_factory=AnswerConfig)
 
 
-SECTIONS = {"weight": WeightConfig, "activation": ActivationConfig, "lora": LoraConfig, "answer": AnswerConfig}
+SECTIONS = {"weight": WeightConfig, "activation": ActivationConfig, "gaas": GaasConfig, "lora": LoraConfig,
+            "answer": AnswerConfig}
 
 
 def load_config(path: str | None = None, overrides: list[str] = ()) -> Config:

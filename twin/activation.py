@@ -1,13 +1,18 @@
 """Activation steering: add strength * (target's mean residual stream - other authors' mean) to a decoder layer's
-output, at every position."""
+output, at every position. Gradient-aligned activation steering (GAAS, arXiv:2612.10211) adds instead the contrastive
+gradient of the target's log-likelihood, projected onto the top principal directions of the target's chunk means."""
 
 from __future__ import annotations
 
 import zlib
+from collections.abc import Iterable
 from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
 
 import torch
 from torch import nn
+from tqdm.auto import tqdm
 
 from .importance import ActivationStats
 
@@ -24,11 +29,16 @@ def steering_vectors(stats: dict[str, ActivationStats], layer: int,
                      normalize: bool = True) -> dict[str, torch.Tensor]:
     """{name: mean(name) - unweighted mean over the other names' means} at decoder layer `layer`'s output.
     With `normalize`, every vector is rescaled to the mean norm over names."""
-    names = list(stats)
-    means = torch.stack([stats[n].mean(f"resid.{layer}") for n in names])
-    total = means.sum(0)
-    vecs = {n: (means[k] - (total - means[k]) / (len(names) - 1)).float() for k, n in enumerate(names)}
+    vecs = contrast({n: s.mean(f"resid.{layer}") for n, s in stats.items()})
     return normalize_vectors(vecs) if normalize else vecs
+
+
+def contrast(means: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    """{name: means[name] - unweighted mean over the other names' means} (float32)."""
+    names = list(means)
+    stacked = torch.stack([means[n] for n in names])
+    total = stacked.sum(0)
+    return {n: (stacked[k] - (total - stacked[k]) / (len(names) - 1)).float() for k, n in enumerate(names)}
 
 
 def normalize_vectors(vecs: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
@@ -101,3 +111,102 @@ def capture_prompts(model: nn.Module, ids: list[list[int]], layers: list[int] | 
         raise RuntimeError(f"no forward pass reached layers {missing}")
     out.update(layers=layers, last=torch.stack([seen[L][0] for L in layers], 1),
                mean=torch.stack([seen[L][1] for L in layers], 1), n_tokens=[len(t) for t in ids])
+
+
+@dataclass
+class GradStats:
+    """For GAAS, over one corpus, at each decoder layer L in `grad_sum`:
+      grad_sum: the gradient of the summed log-likelihood of the predicted tokens (those counted in the stats, but a
+        sequence's first) with respect to a vector added to layer L's output at every position, as steering adds it
+        (i.e. the gradient with respect to the output, summed over positions); float64.
+      chunk_means: each sequence's mean of layer L's output over its counted tokens (as in the stats); float32
+        [sequences, d].
+    n_predicted: the number of predicted tokens."""
+    grad_sum: dict[int, torch.Tensor] = field(default_factory=dict)
+    chunk_means: dict[int, torch.Tensor] = field(default_factory=dict)
+    n_predicted: int = 0
+
+    def grad_mean(self, layer: int) -> torch.Tensor:
+        return self.grad_sum[layer] / max(self.n_predicted, 1)
+
+    def save(self, path: str | Path) -> None:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        torch.save(self.__dict__, path)
+
+    @classmethod
+    def load(cls, path: str | Path) -> "GradStats":
+        return cls(**torch.load(path, weights_only=False))
+
+
+def collect_gradient_stats(model: nn.Module, layers: list[int], batches: Iterable[dict[str, torch.Tensor]],
+                           desc: str = "grads", total: int | None = None, head_rows: int = 1024) -> GradStats:
+    """GradStats over `batches` (make_batches; with stat_mask, only its tokens count and are predicted). The model's
+    weights are frozen, so the backward pass only reaches down to the lowest of `layers`; the LM head is applied
+    `head_rows` predicted positions at a time (its own backward pass), to bound the memory of the logits."""
+    blocks = model.model.layers
+    device = model.get_input_embeddings().weight.device
+    head = model.get_output_embeddings()
+    flags = [p.requires_grad for p in model.parameters()]
+    was_training = model.training
+    out = GradStats(grad_sum={L: torch.zeros(model.config.hidden_size, dtype=torch.float64) for L in layers},
+                    chunk_means={L: [] for L in layers})
+    current: dict = {}  # this batch's added vectors and counted-token mask
+
+    def make_hook(layer):
+        def hook(module, args, output):
+            h = output[0] if isinstance(output, tuple) else output
+            m = current["mask"].to(h.device).unsqueeze(-1)
+            out.chunk_means[layer].append(((h.detach().float() * m).sum(1) / m.sum(1).clamp(min=1)).cpu())
+            h = h + current["vecs"][layer].to(h.device, h.dtype)
+            return (h,) + tuple(output[1:]) if isinstance(output, tuple) else h
+        return hook
+
+    handles = [blocks[L].register_forward_hook(make_hook(L)) for L in layers]
+    model.requires_grad_(False)
+    model.eval()
+    try:
+        for batch in tqdm(batches, desc=desc, total=total, leave=False):
+            ids = batch["input_ids"].to(device)
+            att = batch["attention_mask"].to(device)
+            mask = batch.get("stat_mask", batch["attention_mask"]).to(device)
+            predicted = (mask[:, 1:] * att[:, 1:]).bool()
+            current["mask"] = mask.float()
+            current["vecs"] = {L: torch.zeros(model.config.hidden_size, device=device, requires_grad=True)
+                               for L in layers}
+            with torch.enable_grad():
+                hidden = model.model(input_ids=ids, attention_mask=att, use_cache=False).last_hidden_state
+                h = hidden[:, :-1][predicted]
+                labels = ids[:, 1:][predicted].to(h.device)
+                leaf = h.detach().requires_grad_()
+                for i in range(0, len(leaf), head_rows):
+                    logits = head(leaf[i:i + head_rows])
+                    logits = logits.to(torch.promote_types(logits.dtype, torch.float32))
+                    logits.log_softmax(-1).gather(1, labels[i:i + head_rows, None]).sum().backward()
+                if len(leaf):
+                    h.backward(leaf.grad)
+            for L in layers:
+                g = current["vecs"][L].grad
+                if g is not None:
+                    out.grad_sum[L] += g.double().cpu()
+            out.n_predicted += int(predicted.sum())
+    finally:
+        for handle in handles:
+            handle.remove()
+        for p, flag in zip(model.parameters(), flags):
+            p.requires_grad_(flag)
+        model.train(was_training)
+        current.clear()
+    out.chunk_means = {L: torch.cat(v) for L, v in out.chunk_means.items()}
+    return out
+
+
+def gradient_aligned(mu: torch.Tensor, grad: torch.Tensor, chunk_means: torch.Tensor, k: int) -> torch.Tensor:
+    """The GAAS vector (arXiv:2612.10211, eqs. 18-19): `grad` projected onto the top-k principal directions of the
+    centered `chunk_means` [chunks, d] (the target's contrastive differences, up to a constant that centering
+    removes), rescaled to the norm of `mu` (the difference-of-means vector), so strengths stay comparable."""
+    x = chunk_means.double()
+    x = x - x.mean(0)
+    assert k < len(x), f"k={k} needs more than {len(x)} chunks"
+    v = torch.linalg.svd(x, full_matrices=False).Vh[:k]
+    p = v.T @ (v @ grad.double())
+    return (p * (mu.double().norm() / p.norm())).float()

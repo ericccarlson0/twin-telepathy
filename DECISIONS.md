@@ -62,3 +62,17 @@ One random control for every book, for both weight steering (random masks) and a
 **D15. What fitting saves, and how runs are recorded.**
 `main` (`2ebb9e8`) caches stats only, derives masks and vectors when needed, and records runs with `RunLogger` (`config.json`, `events.jsonl`, `data.json`); we should have a file for the training plan/config as well, though.
 No need to save dense weight deltas and vectors which can be re-derived when needed.
+
+## Gradient-Aligned Activation Steering
+
+**D17. Another Activation Steering Method (GAAS).**
+We add gradient-aligned activation steering (GAAS; [arXiv:2612.10211](https://arxiv.org/abs/2612.10211)) beside weight steering, activation steering and LoRA. A book's steering vector is its gradient direction, projected onto a principal subspace of its activations and rescaled to the norm of its difference-of-means vector. Once the steering vector is extracted, GAAS is steered exactly as activation steering is (same layers, strengths and normalization). The difference-of-means vectors come from the shared stats and can be reused.
+
+**D18. Gradient Objective: Contrastive.**
+The gradient of the book's token log-likelihood (the tokens counted in the stats) with respect to a vector added to the steered layer's output at every position, averaged over tokens, minus the unweighted mean of the other books'. This is the analog of the "multiple-choice logit margin" in the GAAS paper; the contrast removes the generic direction.
+
+**D19. Subspace: Within-Book Chunks.**
+The top-k principal directions of the book's per-chunk mean activations (each chunk's counted tokens), centered; these are the "centered contrastive differences" of the paper (up to the other books' mean, which centering removes).
+
+**D20. Projection Rank.**
+k = 16 and k = 32, each answered as its own condition set. The paper selects k on a validation set; we have none.
