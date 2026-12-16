@@ -42,6 +42,10 @@ class GaasConfig:
     k: list[int] = field(default_factory=lambda: [16, 32])  # projection ranks (each answered as its own method)
     batch_size: int = 2  # of the gradient pass
     random_control: bool = False  # the same direction and norm as activation steering's control (answered there)
+    # "discriminant": the discriminant directions of all the books' chunk means, with the within-book scatter shrunk
+    # by `shrinkage`; "chunks": each book's own chunk means (a survey: its paired differences)
+    subspace: str = "discriminant"
+    shrinkage: float = 0.1
 
 
 @dataclass

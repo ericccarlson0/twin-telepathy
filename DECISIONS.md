@@ -72,13 +72,16 @@ We add gradient-aligned activation steering (GAAS; [arXiv:2612.10211](https://ar
 The gradient of the book's token log-likelihood (the tokens counted in the stats) with respect to a vector added to the steered layer's output at every position, averaged over tokens, minus the unweighted mean of the other books'. This is the analog of the "multiple-choice logit margin" in the GAAS paper; the contrast removes the generic direction.
 
 **D19. Subspace: Within-Book Chunks.**
-The top-k principal directions of the book's per-chunk mean activations (each chunk's counted tokens), centered; these are the "centered contrastive differences" of the paper (up to the other books' mean, which centering removes).
+The top-k principal directions of the book's per-chunk mean activations (each chunk's counted tokens), centered; these are the "centered contrastive differences" of the paper (up to the other books' mean, which centering removes). Superseded as the default by D23 (`gaas.subspace = "chunks"`).
 
 **D20. Projection Rank.**
 k = 16 and k = 32, each answered as its own condition set. The paper selects k on a validation set; we have none.
 
 **D22. GAAS on Twin-2K: Paired Subspace, Targets as the Contrast Set.**
-On a survey bundle, the subspace is the top-k principal directions of the target's per-question differences: their activation at their answer (repeated answers to a question averaged) minus the unweighted mean of the others' to the same question (paired by the question's tokens; questions no one else answered are dropped), centered. The contrast set (gradient, subspace and difference-of-means norm) is the bundle's targets (each target against the other 63); GAAS needs gradients for the 64 targets only.
+On a survey bundle, with `gaas.subspace = "chunks"`, the subspace is the top-k principal directions of the target's per-question differences: their activation at their answer (repeated answers to a question averaged) minus the unweighted mean of the others' to the same question (paired by the question's tokens; questions no one else answered are dropped), centered. The contrast set (gradient, subspace and difference-of-means norm) is the bundle's targets (each target against the other 63); GAAS needs gradients for the 64 targets only.
+
+**D23. Subspace: Discriminant (Default).**
+The within-book subspace (D19) did not work well enough. (To center the book's chunk means is to remove the book's mean; the within-book subspace (D19) holds the book's topic variation, for the most part, and excludes the direction that sets it apart.) By default (`gaas.subspace = "discriminant"`; for a survey bundle too, over its targets), the subspace is instead the top-k discriminant directions of all the books' chunk means, (shared by every book): the generalized eigenvectors of the between-book scatter (of the book means, unweighted) against the within-book scatter (each book's chunk covariance, averaged unweighted), shrunk toward its mean eigenvalue by `gaas.shrinkage` = 0.1 (0: LDA; 1: the principal directions of the book means). The discriminant method can reuse the chunk means of the gradient pass. In an offline screen at layer 16, shrinkage 0.1 to 0.3 did best, and the vectors stay nearly orthogonal to the difference-of-means vectors.
 
 ## Weight Steering
 

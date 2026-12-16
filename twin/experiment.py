@@ -25,9 +25,9 @@ import numpy as np
 import torch
 from peft import PeftModel
 
-from .activation import (GradStats, capture_prompts, collect_gradient_stats, contrast, gradient_aligned,
-                         normalize_vectors, paired_differences, random_like, residual_modules, steer,
-                         steering_vectors)
+from .activation import (GradStats, capture_prompts, collect_gradient_stats, contrast, discriminant_basis,
+                         gradient_aligned, normalize_vectors, paired_differences, principal_basis, random_like,
+                         residual_modules, steer, steering_vectors)
 from .config import Config
 from .data import AuthorData, load_corpus, load_data, make_batches, n_batches
 from .evaluate import chat_answers, chat_prompt_ids, compare, compare_acc, evaluate_authors, evaluate_items, generate
@@ -146,8 +146,9 @@ def gaas_books(books: dict[str, AuthorData], summary: dict) -> tuple[dict[str, A
 def gaas_vectors(cfg: Config, model, tokenizer, books: dict[str, AuthorData], logger: RunLogger,
                  paired: bool = False) -> dict[int, Path]:
     """For each gaas.k, every book's GAAS vector at each activation.layers: its contrastive gradient (its mean
-    log-likelihood gradient minus the unweighted mean over the other books') projected onto the top-k principal
-    directions of its centered chunk means (`paired`, for a survey: of its per-question differences from the others,
+    log-likelihood gradient minus the unweighted mean over the other books') projected onto the top-k discriminant
+    directions of all the books' chunk means, shared by every book (gaas.subspace "chunks": the top-k principal
+    directions of its centered chunk means; `paired`, for a survey: of its per-question differences from the others,
     paired by the question's tokens), rescaled to the norm of its difference-of-means vector (before
     activation.normalize, which answering applies). Fits any stats and gradients not in the cache. Saved to
     <run_root>/gaas/vectors_k<k>.pt, {layer: {book ID: vector}} (the activation.vecs format)."""
@@ -158,12 +159,17 @@ def gaas_vectors(cfg: Config, model, tokenizer, books: dict[str, AuthorData], lo
     grads = fit_grads(model, tokenizer, books, cfg, logger)
     gs = {L: contrast({n: g.grad_mean(L) for n, g in grads.items()}) for L in layers}
     rows = {L: {n: g.chunk_means[L] for n, g in grads.items()} for L in layers}
-    if paired:
+    sub = cfg.gaas.subspace
+    assert sub in ("chunks", "discriminant"), sub
+    if sub == "discriminant":  # the first k columns of a QR span the first k directions: one basis for every k
+        top = {L: discriminant_basis(rows[L], max(cfg.gaas.k), cfg.gaas.shrinkage) for L in layers}
+    elif paired:
         keys = {n: [tuple(s[:m.index(1)]) for s, m in zip(b.train, b.train_masks)] for n, b in books.items()}
         rows = {L: paired_differences(rows[L], keys) for L in layers}
     paths = {}
     for k in cfg.gaas.k:
-        vecs = {L: {n: gradient_aligned(mus[L][n], gs[L][n], rows[L][n], k) for n in books}
+        vecs = {L: {n: gradient_aligned(mus[L][n], gs[L][n], top[L][:k] if sub == "discriminant"
+                                        else principal_basis(rows[L][n], k)) for n in books}
                 for L in layers}
         paths[k] = Path(cfg.run_root) / "gaas" / f"vectors_k{k}.pt"
         paths[k].parent.mkdir(parents=True, exist_ok=True)

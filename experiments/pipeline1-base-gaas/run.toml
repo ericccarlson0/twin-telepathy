@@ -9,6 +9,7 @@ strengths = [3.0]
 
 [gaas]
 k = [16]
+subspace = "chunks"
 
 [answer]
 prompt = "qa"

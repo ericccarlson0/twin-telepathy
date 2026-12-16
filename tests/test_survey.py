@@ -290,7 +290,7 @@ def test_answer_methods_on_a_survey_bundle(llama, tokenizer, tmp_path):
     assert len(list((tmp_path / "runs" / "stats").glob("*.pt"))) == 3
     assert json.loads((run_dirs[0] / "data.json").read_text())["targets"] == summary["targets"]
     # GAAS: the targets alone are the contrast set (gradients for them only; their stats from the cache)
-    run_dirs = ex.answer_gaas_targets(replace(cfg, gaas=GaasConfig(k=[1])), llama, ChatTokenizer(),
+    run_dirs = ex.answer_gaas_targets(replace(cfg, gaas=GaasConfig(k=[1], subspace="chunks")), llama, ChatTokenizer(),
                                       summary["targets"], questions)
     assert len(run_dirs) == 2
     events = [json.loads(line) for line in next((tmp_path / "runs").glob("*_gaas")).joinpath(

@@ -6,8 +6,8 @@ import torch
 from conftest import random_chunks
 from test_activation import QUESTIONS, _chat_tokenizer
 from test_memoirs import _bundle
-from twin.activation import (collect_gradient_stats, gradient_aligned, paired_differences, residual_modules,
-                             steer)
+from twin.activation import (collect_gradient_stats, discriminant_basis, gradient_aligned, paired_differences,
+                             principal_basis, residual_modules, steer)
 from twin.data import make_batches
 from twin.importance import collect_activation_stats
 
@@ -75,14 +75,27 @@ def test_gradient_aligned_projects_onto_top_components_and_matches_the_norm():
     chunk_means = (coef @ basis[:, :2].T + 7.0).float()  # the offset is centered away
     grad = (2 * basis[:, 0] - 3 * basis[:, 1] + 5 * basis[:, 4]).float()
     mu = torch.full((6,), 0.5)
-    v1 = gradient_aligned(mu, grad, chunk_means, 1)
-    v2 = gradient_aligned(mu, grad, chunk_means, 2)
+    v1 = gradient_aligned(mu, grad, principal_basis(chunk_means, 1))
+    v2 = gradient_aligned(mu, grad, principal_basis(chunk_means, 2))
     assert v1.norm().item() == pytest.approx(mu.norm().item()) == pytest.approx(v2.norm().item())
     torch.testing.assert_close(v1, (basis[:, 0] * mu.norm()).float(), rtol=1e-4, atol=1e-5)
     expected = 2 * basis[:, 0] - 3 * basis[:, 1]
     torch.testing.assert_close(v2, (expected / expected.norm() * mu.norm()).float(), rtol=1e-4, atol=1e-5)
     with pytest.raises(AssertionError):
-        gradient_aligned(mu, grad, chunk_means[:2], 2)
+        principal_basis(chunk_means[:2], 2)
+
+
+def test_discriminant_basis_prefers_directions_with_little_within_book_spread():
+    # two books, means at +-(1, 0.5); within each, spread 10 along the first axis, 0.1 along the second
+    spread = torch.tensor([[x, y, 0, 0] for x in (-10.0, 10.0) for y in (-0.1, 0.1)])
+    mean = torch.tensor([1.0, 0.5, 0, 0])
+    chunk_means = {"a": spread + mean, "b": spread - mean}
+    lda = discriminant_basis(chunk_means, 1, 1e-6)[0]
+    assert lda[1].abs().item() == pytest.approx(1, abs=1e-3)  # S_W^-1 (1, 0.5) is almost the second axis
+    between = discriminant_basis(chunk_means, 1, 1.0)[0]  # no within-book weighting: the means' direction
+    torch.testing.assert_close(between.abs(), (mean / mean.norm()).double(), rtol=0, atol=1e-6)
+    with pytest.raises(AssertionError):
+        discriminant_basis(chunk_means, 2, 0.1)
 
 
 def test_paired_differences_average_repeats_and_drop_unshared_questions():
@@ -97,6 +110,8 @@ def test_paired_differences_average_repeats_and_drop_unshared_questions():
 
 def test_gaas_answers_steer_with_the_saved_vectors(llama, tokenizer, tmp_path):
     import twin.experiment as ex
+    from dataclasses import replace
+
     from twin.config import ActivationConfig, AnswerConfig, GaasConfig
 
     chat = _chat_tokenizer(tokenizer)
@@ -105,7 +120,8 @@ def test_gaas_answers_steer_with_the_saved_vectors(llama, tokenizer, tmp_path):
     books = ["a--one", "b--two", "c--three"]
     _bundle(tmp_path / "memoirs", books, checkpoint=str(model_dir), revision="local")
     cfg = ex.Config(model=str(model_dir), revision="local", data_dir=str(tmp_path / "memoirs"), batch_size=2,
-                    activation=ActivationConfig(layers=[0, 1], strengths=[2.0]), gaas=GaasConfig(k=[1, 2]),
+                    activation=ActivationConfig(layers=[0, 1], strengths=[2.0]),
+                    gaas=GaasConfig(k=[1, 2], subspace="chunks"),
                     answer=AnswerConfig(max_new_tokens=4, capture=False),
                     run_root=str(tmp_path / "runs"), cache_dir=str(tmp_path / "cache"))
     run_dirs = ex.answer_gaas_targets(cfg, llama, chat, books[:2], QUESTIONS)
@@ -124,3 +140,12 @@ def test_gaas_answers_steer_with_the_saved_vectors(llama, tokenizer, tmp_path):
     logger.close()
     events = [json.loads(line)["event"] for line in (logger.dir / "events.jsonl").read_text().splitlines()]
     assert "grads_cache_hit" in events and "grads_collected" not in events
+    # the discriminant subspace: from the same (cached) gradient files
+    sub = replace(cfg, run_root=str(tmp_path / "runs2"), gaas=GaasConfig(k=[1, 2], subspace="discriminant"))
+    logger = ex.RunLogger(sub.run_root, "lda", {})
+    paths = ex.gaas_vectors(sub, llama, chat, books_data, logger)
+    logger.close()
+    events = [json.loads(line) for line in (logger.dir / "events.jsonl").read_text().splitlines()]
+    assert not any(e["event"] in ("grads_collected", "stats_collected") for e in events)
+    vecs = torch.load(paths[2], weights_only=True)
+    assert all(set(v) == set(books) for v in vecs.values())

@@ -1,7 +1,8 @@
 """Activation steering: add strength * (target's mean residual stream - other authors' mean) to a decoder layer's
 output, at every position. Gradient-aligned activation steering (GAAS, arXiv:2612.10211) adds instead the contrastive
 gradient of the target's log-likelihood, projected onto the top principal directions of the target's chunk means
-(or, for a survey, of its per-question differences from the other people: paired_differences)."""
+(or, for a survey, of its per-question differences from the other people: paired_differences), or onto the top
+discriminant directions of all the books' chunk means (discriminant_basis)."""
 
 from __future__ import annotations
 
@@ -220,14 +221,34 @@ def paired_differences(rows: dict[str, torch.Tensor], keys: dict[str, list]) -> 
             for n, m in means.items()}
 
 
-def gradient_aligned(mu: torch.Tensor, grad: torch.Tensor, rows: torch.Tensor, k: int) -> torch.Tensor:
-    """The GAAS vector (arXiv:2612.10211, eqs. 18-19): `grad` projected onto the top-k principal directions of the
-    centered `rows` [n, d] (the target's contrastive differences: paired_differences, or a book's chunk means, the
-    same up to a constant that centering removes), rescaled to the norm of `mu` (the difference-of-means vector), so
-    strengths stay comparable."""
+def principal_basis(rows: torch.Tensor, k: int) -> torch.Tensor:
+    """[k, d]: the top-k principal directions of the centered `rows` [n, d] (the target's contrastive differences:
+    paired_differences, or a book's chunk means, the same up to a constant that centering removes)."""
     x = rows.double()
     x = x - x.mean(0)
     assert k < len(x), f"k={k} needs more than {len(x)} rows"
-    v = torch.linalg.svd(x, full_matrices=False).Vh[:k]
-    p = v.T @ (v @ grad.double())
+    return torch.linalg.svd(x, full_matrices=False).Vh[:k]
+
+
+def discriminant_basis(chunk_means: dict[str, torch.Tensor], k: int, shrinkage: float) -> torch.Tensor:
+    """[k, d], orthonormal: the span of the top-k discriminant directions of the names' chunk means [n, d], the
+    generalized eigenvectors of the between-name scatter (of the names' means, unweighted) against the within-name
+    scatter (each name's chunk covariance, averaged unweighted), shrunk toward its mean eigenvalue by `shrinkage`
+    (1: the principal directions of the names' means)."""
+    xs = [x.double() for x in chunk_means.values()]
+    assert k < len(xs), f"k={k} needs more than {len(xs)} names"
+    means = torch.stack([x.mean(0) for x in xs])
+    within = sum(torch.cov(x.T, correction=0) for x in xs) / len(xs)
+    eye = torch.eye(len(within), dtype=within.dtype)
+    within = (1 - shrinkage) * within + shrinkage * within.trace() / len(within) * eye
+    e, u = torch.linalg.eigh(within)
+    w = u @ torch.diag(e.rsqrt()) @ u.T  # within^(-1/2)
+    v = w @ torch.linalg.eigh(w @ torch.cov(means.T, correction=0) @ w).eigenvectors[:, -k:].flip(1)
+    return torch.linalg.qr(v).Q.T
+
+
+def gradient_aligned(mu: torch.Tensor, grad: torch.Tensor, basis: torch.Tensor) -> torch.Tensor:
+    """The GAAS vector (arXiv:2612.10211, eqs. 18-19): `grad` projected onto the span of `basis` [k, d]
+    (orthonormal), rescaled to the norm of `mu` (the difference-of-means vector), so strengths stay comparable."""
+    p = basis.T @ (basis @ grad.double())
     return (p * (mu.double().norm() / p.norm())).float()
