@@ -321,7 +321,7 @@ def weight_sweep(cfg: Config, logger: RunLogger, model, tokenizer, layers, pos: 
 
     results = []
     for rho in cfg.weight.rho:
-        masks, mask_diags = compute_masks(layers, pos, neg, rho, ref, cfg.weight.standardize)
+        masks, mask_diags = compute_masks(layers, pos, neg, rho, ref, cfg.weight.standardize, cfg.weight.graded)
         logger.save_jsonl(f"layers/masks_rho{rho:g}.jsonl", mask_diags)
         logger.log("masks", rho=rho, n_amp=sum(diag["n_amp"] for diag in mask_diags),
                    n_sup=sum(diag["n_sup"] for diag in mask_diags))
@@ -478,7 +478,7 @@ def answer_weight_targets(cfg: Config, model, tokenizer, targets: list[str], que
             logger.log("answered", condition="base", n_truncated=base.n_truncated)
         answers = {"base": base}
         for rho in cfg.weight.rho:
-            masks, _ = compute_masks(layers, pos, neg, rho, None, cfg.weight.standardize)
+            masks, _ = compute_masks(layers, pos, neg, rho, None, cfg.weight.standardize, cfg.weight.graded)
             random_masks = None
             release_memory()
             for alpha, beta in itertools.product(cfg.weight.alpha, cfg.weight.beta):

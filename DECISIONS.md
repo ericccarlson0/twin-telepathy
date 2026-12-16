@@ -76,3 +76,8 @@ The top-k principal directions of the book's per-chunk mean activations (each ch
 
 **D20. Projection Rank.**
 k = 16 and k = 32, each answered as its own condition set. The paper selects k on a validation set; we have none.
+
+## Weight Steering
+
+**D21. Graded Edit Strength.**
+As an option (`weight.graded`), each selected weight is edited in proportion to its score instead of by one shared alpha/beta: `W *= 1 + alpha * w` (amplified) and `W *= max(0, 1 - beta * w)` (suppressed), where `w = |A_ij|` normalized to mean 1 per layer and tail (the mean change per weight matches the uniform edit). The selection (top rho, sign-aware, standardized) is unchanged.

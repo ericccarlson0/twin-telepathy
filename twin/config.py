@@ -19,6 +19,7 @@ class WeightConfig:
     alpha: list[float] = field(default_factory=lambda: [0.10])
     beta: list[float] = field(default_factory=lambda: [0.10])
     standardize: bool = True  # divide mu_pos - mu_neg by its standard error before scoring weights
+    graded: bool = True  # scale each selected weight's edit by its score (mean 1 per layer and tail)
     random_control: bool = True
     gen_prompts: list[str] = field(default_factory=list)
     gen_max_new_tokens: int = 80

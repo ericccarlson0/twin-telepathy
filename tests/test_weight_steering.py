@@ -165,6 +165,23 @@ def test_apply_edit_changes_exactly_masked_and_reverts(llama):
         rec.revert()
 
 
+def test_apply_edit_graded_scales_by_score_and_reverts(llama):
+    layers = get_linear_layers(llama)
+    pos, neg = random_contrast(layers, seed=1)
+    masks, _ = compute_masks(layers, pos, neg, rho=0.0625, graded=True)
+    w0 = snapshot_weights(layers)
+    rec = apply_edit(layers, masks, alpha=0.25, beta=0.5)
+    for k, module in layers.items():
+        m = masks[k]
+        assert torch.allclose(m.amp_w.mean(), torch.tensor(1.0)) and m.amp_w.std() > 0
+        exp = w0[k].clone().view(-1)
+        exp[m.amp] *= 1 + 0.25 * m.amp_w
+        exp[m.sup] *= (1 - 0.5 * m.sup_w).clamp_min(0)
+        assert torch.allclose(module.weight.view(-1), exp)
+    rec.revert()
+    assert weights_equal(layers, w0)
+
+
 def test_apply_edit_zero_strength_is_noop(llama):
     layers = get_linear_layers(llama)
     pos, neg = random_contrast(layers)

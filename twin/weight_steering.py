@@ -31,6 +31,8 @@ class LayerMasks:
     """Flat indices of the weights to AMPLIFY or SUPPRESS, per layer."""
     amp: torch.Tensor
     sup: torch.Tensor
+    amp_w: torch.Tensor | None = None  # per-weight strength factors (mean 1); None: uniform
+    sup_w: torch.Tensor | None = None
 
 
 def _log_ratio_stats(rp: torch.Tensor, rn: torch.Tensor) -> dict:
@@ -60,6 +62,7 @@ def compute_masks(
     rho: float,
     ref: ActivationStats | None = None,
     standardize: bool = False,
+    graded: bool = False,
 ) -> tuple[dict[str, LayerMasks], list[dict]]:
     """Signed, sign-aware directional contrast.
 
@@ -74,6 +77,8 @@ def compute_masks(
 
     With `standardize`, mu_pos - mu_neg is divided by its standard error, sqrt(var_pos/n_pos + var_neg/n_neg)
     (per input feature; tokens treated as independent), so that noisy features count for less.
+
+    With `graded`, each selected weight's edit strength is proportional to |A_ij| (normalized to mean 1 per tail).
 
     Rank per layer (each layer contributes at most rho of its weights to each tail).
     Done in float32 on each weight's own device; indices stay on that device.
@@ -90,7 +95,11 @@ def compute_masks(
         a = (d if ref is None else directional_scores(mod, ref.mean(name))) * torch.sign(gap)
         amp = top_fraction_mask(a, rho).reshape(-1) & (a.reshape(-1) > 0)
         sup = top_fraction_mask(-a, rho).reshape(-1) & (a.reshape(-1) < 0)
-        masks[name] = LayerMasks(amp=amp.nonzero().squeeze(1), sup=sup.nonzero().squeeze(1))
+        lm = LayerMasks(amp=amp.nonzero().squeeze(1), sup=sup.nonzero().squeeze(1))
+        if graded:
+            s = a.reshape(-1).abs()
+            lm.amp_w, lm.sup_w = (s[ix] / s[ix].mean().clamp_min(1e-12) for ix in (lm.amp, lm.sup))
+        masks[name] = lm
         # One device->host transfer for all counts.
         n_amp, n_sup = torch.stack([amp.sum(), sup.sum()]).tolist()
         rp, rn = pos.rms(name), neg.rms(name)
@@ -164,7 +173,7 @@ def apply_edit(
     alpha: float,
     beta: float,
 ) -> EditRecord:
-    """W[amp] *= (1 + alpha); W[sup] *= (1 - beta).
+    """W[amp] *= (1 + alpha * amp_w); W[sup] *= (1 - beta * sup_w), clamped at 0 (factors 1 if not graded).
     Returns an undo record. Note: in-place!
     """
     rec = EditRecord(layers=layers, alpha=alpha, beta=beta)
@@ -180,13 +189,16 @@ def apply_edit(
         # pre-edit norm and mean absolute weight (float32, on device)
         wn = w.detach().float().norm()
         w_abs_mean = w.detach().float().abs().mean()
-        flat[amp] *= 1 + alpha
-        flat[sup] *= 1 - beta
+        one = torch.ones((), device=flat.device)
+        fa = 1 + alpha * (one if mask.amp_w is None else mask.amp_w.to(flat.device).float())
+        fs = (1 - beta * (one if mask.sup_w is None else mask.sup_w.to(flat.device).float())).clamp_min(0)
+        flat[amp] = (flat[amp].float() * fa).to(flat.dtype)
+        flat[sup] = (flat[sup].float() * fs).to(flat.dtype)
         # ||dW||_F / ||W||_F (Frobenius norms)
         orig = rec.orig[name].float()
         na = amp.numel()
         ns = sup.numel()
-        d2 = (alpha**2) * orig[:na].square().sum() + (beta**2) * orig[na:].square().sum()
+        d2 = ((fa - 1).square() * orig[:na].square()).sum() + ((fs - 1).square() * orig[na:].square()).sum()
         nan = torch.tensor(float("nan"), device=orig.device)
         # One device->host transfer for all diagnostics.
         d2, wn, w_abs_mean, amp_abs, sup_abs = torch.stack([
