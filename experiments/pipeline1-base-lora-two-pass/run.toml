@@ -1,0 +1,27 @@
+# Recorded settings for the standalone GCP launchers.
+model = "Qwen/Qwen3-4B-Base"
+revision = "906bfd4b4dc7f14ee4320094d8b41684abff8539"
+run_root = "runs/gcp-full-two-pass-20261215"
+seed = 0
+device = "cuda"
+dtype = "bfloat16"
+
+[lora]
+passes = 2
+rank = 8
+alpha = 32
+dropout = 0.05
+lr = 0.0004
+optimizer = "AdamW"
+target_modules = ["q_proj", "v_proj"]
+heldout = false
+previous_chunk_as_masked_context = true
+
+[answer]
+prompt = "qa"
+repetition_penalty = 1.1
+max_new_tokens = 1024
+do_sample = false
+capture_layer = 24
+question_commit = "e8df1b5b0ccbc2bffdc76aaf8fc00e0df4300919"
+question_files = ["questions/questions.txt", "questions/situational-questions.txt", "questions/local-shortlist-questions.txt"]
