@@ -1,0 +1,14 @@
+run_root = "runs/pipeline1-gaas-discriminant"
+cache_dir = "runs/pipeline1-gaas/stats"
+
+[activation]
+layers = [16]
+strengths = [3.0]
+
+[gaas]
+k = [16, 32]
+subspace = "discriminant"
+shrinkage = 0.1
+
+[answer]
+questions_files = ["questions/questions.txt", "questions/situational-questions.txt", "questions/local-shortlist-questions.txt"]
