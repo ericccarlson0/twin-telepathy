@@ -18,7 +18,7 @@ from pathlib import Path
 
 import torch
 
-RUN_DIR = re.compile(r"^\d{8}-\d{6}_(weight|activation|lora)_(?:answers|activations)_(.+?)(?:_\d+)?$")
+RUN_DIR = re.compile(r"^\d{8}-\d{6}_(weight|activation|lora|gaas_k\d+)_(?:answers|activations)_(.+?)(?:_\d+)?$")
 POSITIONS = ("mean", "last")
 POOLINGS = ("average", "concatenate")
 
@@ -29,10 +29,11 @@ def condition_name(method: str, condition: str) -> str:
     return method if condition == method else f"{method}:{condition}"
 
 
-def load_deltas(root: str | Path, layer: int = 24, position: str = "mean") -> tuple[list[str], dict[str, torch.Tensor], list[str]]:
-    """Every per-book condition's induced activations in the run dirs under `root` with activations.json, at decoder
-    layer `layer`'s output and `position` ("mean" or "last"; see capture_prompts). Skips base and the random controls
-    (one per method, the same for every book, so nothing to compare across books).
+def load_deltas(roots: str | Path | list, layer: int = 24, position: str = "mean") -> tuple[list[str], dict[str, torch.Tensor], list[str]]:
+    """Every per-book condition's induced activations in the run dirs under `roots` with activations.json, at decoder
+    layer `layer`'s output and `position` ("mean" or "last"; see capture_prompts), on the questions common to all of
+    them (in the first run dir's order). Skips base and the random controls (one per method, the same for every book,
+    so nothing to compare across books). GAAS is named by its subspace (gaas-discriminant_k16:L16_s3).
     Returns (books, {condition: [books, questions, d] float64}, questions)."""
     files: dict[Path, dict] = {}
 
@@ -43,28 +44,33 @@ def load_deltas(root: str | Path, layer: int = 24, position: str = "mean") -> tu
         a = files[path]
         return a[position][:, a["layers"].index(layer)].double()
 
-    rows: dict[str, dict[str, torch.Tensor]] = {}
-    questions = None
-    for run_dir in sorted(Path(root).iterdir()):
+    rows: dict[str, dict[str, tuple[torch.Tensor, list[str]]]] = {}
+    roots = [roots] if isinstance(roots, (str, Path)) else roots
+    for run_dir in sorted(d for root in roots for d in Path(root).iterdir()):
         match = RUN_DIR.match(run_dir.name)
         if not match or not (run_dir / "activations.json").exists():
             continue
         method, book = match.groups()
+        if method.startswith("gaas"):
+            subspace = json.loads((run_dir / "config.json").read_text())["config"]["gaas"]["subspace"]
+            method = method.replace("gaas", f"gaas-{subspace}")
         index = json.loads((run_dir / "activations.json").read_text())
-        assert questions in (None, index["questions"]), f"{run_dir}: other questions"
-        questions = index["questions"]
         base = acts(run_dir / index["conditions"]["base"])
         for condition, rel in index["conditions"].items():
             if condition == "base" or condition.endswith("_random"):
                 continue
             name = condition_name(method, condition)
             assert book not in rows.setdefault(name, {}), f"{name}: two run dirs for {book}"
-            rows[name][book] = acts(run_dir / rel) - base
-    assert rows, f"no run dirs with activations.json in {root}"
+            rows[name][book] = (acts(run_dir / rel) - base, index["questions"])
+    assert rows, f"no run dirs with activations.json in {roots}"
     books = sorted(next(iter(rows.values())))
     for name, by_book in rows.items():
         assert sorted(by_book) == books, f"{name}: books differ from the others"
-    return books, {name: torch.stack([by_book[b] for b in books]) for name, by_book in sorted(rows.items())}, questions
+    asked = [qs for by_book in rows.values() for _, qs in by_book.values()]
+    questions = [q for q in asked[0] if all(q in qs for qs in asked)]
+    assert questions, "no questions common to all run dirs"
+    pick = lambda d, qs: d[[qs.index(q) for q in questions]]
+    return books, {name: torch.stack([pick(*by_book[b]) for b in books]) for name, by_book in sorted(rows.items())}, questions
 
 
 def cross_products(deltas: torch.Tensor) -> torch.Tensor:

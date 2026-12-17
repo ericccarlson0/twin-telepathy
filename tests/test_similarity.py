@@ -111,6 +111,24 @@ def test_load_deltas_subtracts_base_skips_random_and_follows_shared_paths(tmp_pa
     assert deltas["activation:L24_s3"][0].unique().tolist() == [2.0]
     assert deltas["activation:L24_s3"][1].unique().tolist() == [4.0]
 
+    # GAAS in another root, on more questions: named by its subspace, both on the common questions
+    gaas = tmp_path / "gaas_root"
+    for book in ("a--one", "b--two"):
+        run_dir = gaas / f"20261217-024635_gaas_k16_answers_{book}"
+        for name, value in (("base", 0), ("L16_s3_contrastive", 7)):
+            path = run_dir / "activations" / f"{name}.pt"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            t = torch.tensor([[[value + q] * 3] for q in range(3)], dtype=torch.float32)  # [3 questions, 1 layer, 3]
+            torch.save({"layers": [24], "last": t, "mean": t, "n_tokens": [4] * 3}, path)
+        run_dir.joinpath("activations.json").write_text(json.dumps(
+            {"questions": ["q0", "q1", "q2"], "layers": [24],
+             "conditions": {"base": "activations/base.pt", "L16_s3_contrastive": "activations/L16_s3_contrastive.pt"}}))
+        run_dir.joinpath("config.json").write_text(json.dumps({"config": {"gaas": {"subspace": "discriminant"}}}))
+    books, deltas, qs = load_deltas([tmp_path, gaas], layer=24, position="mean")
+    assert qs == questions and list(deltas) == ["activation:L24_s3", "gaas-discriminant_k16:L16_s3"]
+    assert deltas["gaas-discriminant_k16:L16_s3"].shape == (2, 2, 3)
+    assert deltas["gaas-discriminant_k16:L16_s3"].unique().tolist() == [7.0]
+
 
 def test_condition_names():
     assert condition_name("lora", "lora") == "lora"

@@ -33,6 +33,9 @@ On the cosine distances between books (books as rows, all questions, each positi
 ### Principal Angles (Shared Factors Between Methods).
 To see which factors methods share (as e.g. CKA is dominated by each method's top factor), compare top-k: the books' scores on each condition's top k PCs (of the centered Gram), and the cosines of the principal angles between two conditions' score subspaces (canonical correlations). k = 3 (the most components that replicate over split halves in every condition). Code: `scripts/principal_angles.py`.
 
+### GAAS (Discriminant Subspace).
+Add GAAS with the discriminant subspace (k = 16 and 32, L16, strength 3) to every analysis above; two more conditions (`gaas-discriminant_k16:L16_s3`, `..._k32:...`). Note that its runs answered 53 questions (and we have answered the 14 on top of the original 39 post-hoc); every condition is compared on the 39 common to all runs in the previous analysis (without the 14 "shortlist" questions); the other conditions' results are unchanged. And the chunks-subspace GAAS runs (pipeline1-gaas, pipeline1-base-gaas) are ignored.
+
 ### Known Limits.
 - With the chat template (pipeline1), most of a prompt's tokens are the template's and the same for every question, so `mean` is dominated by them: the books' geometry hardly changes between questions (median CKA between single questions 0.82 for LoRA, against 0.21 with the base model's Q/A prompts).
 - CKA and RSA ignore scale, although the methods' delta sizes differ several-fold (`norms.csv`).

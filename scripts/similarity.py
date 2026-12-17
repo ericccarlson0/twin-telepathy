@@ -36,6 +36,7 @@ def table(rows: list[dict], names: list[str], measure: str) -> list[str]:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--runs", required=True, help="dir of run dirs with activations.json")
+    ap.add_argument("--extra", nargs="*", default=[], help="more run roots (e.g. GAAS), on the common questions")
     ap.add_argument("--out", help="default: <runs>/similarity")
     ap.add_argument("--layer", type=int, default=24)
     ap.add_argument("--n-perm", type=int, default=10000)
@@ -45,13 +46,13 @@ def main():
     out = Path(args.out or Path(args.runs) / "similarity")
     out.mkdir(parents=True, exist_ok=True)
 
-    results, norms, md = [], [], [f"# Similarity between interventions: {args.runs}, layer {args.layer}", "",
+    results, norms, md = [], [], [f"# Similarity between interventions: {', '.join([args.runs, *args.extra])}, layer {args.layer}", "",
                                     "Debiased linear CKA and RSA (Spearman over cosine distances) between conditions, "
                                     "over books. Cells: value, permutation p over books (* < 0.05, ** < 0.01, "
                                     f"*** < 0.001; {args.n_perm} permutations), [95% interval, {args.n_boot} "
                                     "bootstraps over questions]. Main result: mean position, average pooling.", ""]
     for position in POSITIONS:
-        books, deltas, questions = load_deltas(args.runs, args.layer, position)
+        books, deltas, questions = load_deltas([args.runs, *args.extra], args.layer, position)
         names = list(deltas)
         print(f"{position}: {len(books)} books, {len(questions)} questions, conditions {names}")
         cross = {n: cross_products(d) for n, d in deltas.items()}

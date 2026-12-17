@@ -16,6 +16,7 @@ from twin.similarity import (POOLINGS, POSITIONS, ari, average_linkage, cosine_d
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--runs", required=True)
+    ap.add_argument("--extra", nargs="*", default=[], help="more run roots (e.g. GAAS), on the common questions")
     ap.add_argument("--out")
     ap.add_argument("--layer", type=int, default=24)
     ap.add_argument("--ks", type=int, nargs="+", default=list(range(2, 9)))
@@ -26,11 +27,11 @@ def main():
     out = Path(args.out or Path(args.runs) / "similarity" / "clusters")
     out.mkdir(parents=True, exist_ok=True)
     summary, clusters, neighbors = [], [], []
-    md = [f"# Clusters of books within each method: {args.runs}, layer {args.layer}", "",
+    md = [f"# Clusters of books within each method: {', '.join([args.runs, *args.extra])}, layer {args.layer}", "",
           "reliability: books' distances, split halves of the questions (Spearman-Brown). "
           "Per k: silhouette / stability (ARI between halves).", ""]
     for position in POSITIONS:
-        books, deltas, questions = load_deltas(args.runs, args.layer, position)
+        books, deltas, questions = load_deltas([args.runs, *args.extra], args.layer, position)
         n_q = len(questions)
         g = torch.Generator().manual_seed(args.seed)
         halves = []
