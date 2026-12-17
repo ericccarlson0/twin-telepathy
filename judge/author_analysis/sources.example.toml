@@ -1,0 +1,13 @@
+# Table names match the method IDs in lookup.json.
+# Relative roots are resolved from this TOML file's directory.
+[sources.method_a]
+root = "captures/method_a"
+prefix = "method_a"
+condition = "personalized"
+baseline = "base"
+
+[sources.method_b]
+root = "captures/method_b"
+prefix = "method_b"
+condition = "personalized"
+baseline = "base"
