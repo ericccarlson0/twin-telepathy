@@ -51,7 +51,8 @@ You are the judge. Do the task below for every item in this file. Read and judge
 do not write programs, keyword rules or heuristics to produce results, and do not open any other file in \
 the repository. Read this file in parts with `sed -n` (it has long lines; `grep -n '^## Item' <file>` \
 lists where each item starts). Read every line in full: do not truncate lines (no `cut`, `head -c` or \
-similar), since the end of an answer matters.
+similar), since the end of an answer matters, and do not view the text through anything that collapses, \
+deduplicates or summarizes it: read repeated or looping text as it is.
 
 Append your results to `{results}` as you go (for example every 10 items, with a shell heredoc), one JSON \
 object per line: {{"key": "<item key>", "result": <result>}}. Never rewrite lines already written. Give any helper file you write a name containing \"{job}\", since \

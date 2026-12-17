@@ -1,0 +1,43 @@
+# Score the Gemma 3 4B PT four-method run on the 43 factors found on Qwen3-4B-Base (no discovery):
+# copy runs/judge-pipeline1-base/factors.json to the output folder, then run the score stage.
+# Settings are the Gemma run's own (activation and GAAS at strength 4, GAAS discriminant, graded weight).
+questions_files = ["questions/questions.txt", "questions/situational-questions.txt"]  # the 39 Qwen questions
+
+[sources.lora]
+glob = "runs/gemma3-4b-pt-four-method/results/*_lora_answers_*/answers.json"
+condition = "lora"
+
+[sources.activation]
+glob = "runs/gemma3-4b-pt-four-method/results/*_activation_answers_*/answers.json"
+condition = "L16_s4_contrastive"
+
+[sources.weight]
+glob = "runs/gemma3-4b-pt-four-method/results/*_weight_answers_*/answers.json"
+condition = "rho0.01_a0.1_b0.1_contrastive"
+
+[sources.gaas]
+glob = "runs/gemma3-4b-pt-four-method/results/*_gaas_k16_answers_*/answers.json"
+condition = "L16_s4_contrastive"
+[discovery]
+questions = 0     # 0 = every shared question; n = a random sample of n
+books = 5         # random books per question; each contributes one answer per method
+batch_size = 24   # answers per judge call (the baseline answers are added to every batch)
+seed = 4705
+
+[consolidation]
+max_factors = 12
+
+[scoring]
+books = 0         # 0 = every book; n = a random sample of n (a cheaper pilot)
+seed = 4705
+
+[judge]
+model = "claude-opus-5-5"
+effort = "medium"
+workers = 8
+
+[agents]          # --backend agents: items per job file, i.e. per agent
+discover_per_file = 8
+consolidate_per_file = 1
+score_per_file = 60    # Gemma answers are ~3x longer than Qwen's: about the same text per job as the Qwen run
+seed = 4705

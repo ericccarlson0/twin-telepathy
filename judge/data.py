@@ -14,19 +14,21 @@ def question_id(question):
     return "q" + _hash(question)[:6]
 
 
-def _column(doc, condition, path):
+def _column(doc, condition, path, allow_empty=False):
     rows = doc["answers"][condition]
-    if len(rows) != len(doc["questions"]) or any(len(r) != 1 or not r[0].strip() for r in rows):
+    if len(rows) != len(doc["questions"]) or any(len(r) != 1 or not (allow_empty or r[0].strip()) for r in rows):
         raise ValueError(f"{path}: expected one nonempty {condition} answer per question")
     return {q: r[0] for q, r in zip(doc["questions"], rows)}
 
 
-def load_responses(sources):
-    """Return {response_id: response} for every answer to the questions all sources share.
+def load_responses(sources, only=None):
+    """Return {response_id: response} for every answer to the questions all sources share
+    (and, if `only` is given, that are in it).
 
     A response is dict(method, book, question, answer, baseline); `baseline` is the ID of the
     unmodified model's answer to the same question in the same run. Baseline responses have
     method "base" and book None; identical baseline answers from different runs are one response.
+    Empty personalized answers (the model stopped at once) are left out: there is nothing to judge.
     IDs are opaque hashes, so they reveal nothing to the judge and are stable across calls.
     """
     loaded = {}
@@ -40,7 +42,7 @@ def load_responses(sources):
             if not book or book in books:
                 raise ValueError(f"{path}: missing or duplicate book ID")
             doc = json.loads(Path(path).read_text())
-            books[book] = _column(doc, source["condition"], path)
+            books[book] = _column(doc, source["condition"], path, allow_empty=True)
             for q, a in _column(doc, source.get("baseline", "base"), path).items():
                 if baseline.setdefault(q, a) != a:
                     raise ValueError(f"{method}: baseline answers differ across books for {q!r}")
@@ -48,16 +50,23 @@ def load_responses(sources):
 
     questions = set.intersection(*(set(b) for _, b in loaded.values()),
                                  *(set(a) for books, _ in loaded.values() for a in books.values()))
+    if only is not None:
+        questions &= set(only)
     if not questions:
         raise ValueError("The sources share no questions")
-    responses = {}
+    responses, empty = {}, 0
     for method, (books, baseline) in loaded.items():
         for q in sorted(questions):
             base_id = "r" + _hash("base", q, baseline[q])
             responses[base_id] = dict(method="base", book=None, question=q, answer=baseline[q], baseline=None)
             for book, answers in books.items():
+                if not answers[q].strip():
+                    empty += 1
+                    continue
                 responses["r" + _hash(method, book, q)] = dict(
                     method=method, book=book, question=q, answer=answers[q], baseline=base_id)
+    if empty:
+        print(f"skipped {empty} empty personalized answers")
     return responses
 
 

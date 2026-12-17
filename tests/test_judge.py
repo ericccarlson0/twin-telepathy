@@ -39,6 +39,8 @@ def test_responses_and_batches(tmp_path):
             base = responses[r["baseline"]]
             assert base["question"] == r["question"]
             assert base["answer"].startswith("other base" if r["method"] == "gaas" else "base")
+    only = load_responses(config["sources"], only=QUESTIONS[:1])
+    assert {r["question"] for r in only.values()} == {QUESTIONS[0]} and len(only) == 6 + 2
     batches = discovery_batches(responses, config["discovery"])
     assert len(batches) == 2 * 2  # 6 answers per question in batches of 4
     for batch in batches:

@@ -209,7 +209,9 @@ def main():
     if args.stage == "consolidate":
         jobs, path = consolidate_jobs(config, args.out, args.more)
     else:
-        responses = load_responses(config["sources"])
+        only = [line.strip() for f in config["questions_files"] for line in Path(f).open() if line.strip()] \
+            if "questions_files" in config else None
+        responses = load_responses(config["sources"], only)
         lookup = {rid: {k: v for k, v in r.items() if k != "answer"} for rid, r in responses.items()}
         (args.out / "lookup.json").write_text(json.dumps(lookup, indent=1, ensure_ascii=False) + "\n")
         (args.out / "judge.toml").write_text(args.config.read_text())
