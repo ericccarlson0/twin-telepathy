@@ -34,3 +34,9 @@ seed = 4705
 model = "claude-opus-5-5"
 effort = "medium"
 workers = 8
+
+[agents]          # --backend agents: items per job file, i.e. per agent
+discover_per_file = 8
+consolidate_per_file = 1
+score_per_file = 200
+seed = 4705

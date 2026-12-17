@@ -18,3 +18,5 @@ python -m judge.analyze         --out runs/<id>/judge   # scores.csv, profiles.c
 ```
 
 `judge/judge.toml` (pass another with `--config`) lists the runs to read, one table per method, and the sample sizes. Only questions that every source answered are used. Add `--dry-run` to count the calls without making them. `discover` and `score` resume after an interruption, and rerunning them retries failed calls. You can edit `factors.json` by hand before scoring.
+
+**Without the API.** With `--backend agents`, a stage makes no calls. It writes the same prompts to job files in `<out>/agents/<stage>/jobs/`, sized by `[agents]` in the config. An agent, such as a Claude Code subagent, does each job and appends its answers to the matching file in `results/`. Rerun the stage to collect and validate those answers; it writes new job files for anything still missing.

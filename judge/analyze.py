@@ -22,7 +22,7 @@ def analyze(out):
     scores = {}
     for line in (out / "scores.jsonl").open():
         record = json.loads(line)
-        scores[record["id"]] = record["scores"]
+        scores.setdefault(record["id"], {}).update(record["scores"])  # factors added later
 
     rows, missing = [], 0
     for rid, r in lookup.items():

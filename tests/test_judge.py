@@ -72,13 +72,54 @@ def test_stages_end_to_end(tmp_path, capsys):
     (out / "lookup.json").write_text(json.dumps(
         {rid: {k: v for k, v in r.items() if k != "answer"} for rid, r in responses.items()}))
     client = FakeJudge()
-    run.discover(client, config, responses, out, dry_run=False)
-    run.consolidate(client, config, out, dry_run=False)
-    run.score(client, config, responses, out, dry_run=False)
-    run.score(client, config, responses, out, dry_run=False)  # resumes: nothing left to score
+    run.call_api(client, config["judge"], *run.discover_jobs(config, responses, out))
+    run.call_api(client, config["judge"], *run.consolidate_jobs(config, out))
+    run.save_factors(out)
+    run.call_api(client, config["judge"], *run.score_jobs(config, responses, out))
+    run.call_api(client, config["judge"], *run.score_jobs(config, responses, out))  # resumes: nothing left to score
     assert len((out / "scores.jsonl").read_text().splitlines()) == len(responses)
     analyze(out)
     profiles = (out / "profiles.csv").read_text().splitlines()
     assert len(profiles) == 1 + 3 * 2  # header + methods x books, one factor
     gaas = [line for line in profiles if line.startswith("gaas,")]
     assert all(line.endswith(",3,2") for line in gaas)  # mean score 3, two above the baseline's 1
+
+
+def test_agent_files(tmp_path):
+    config = make_config(tmp_path)
+    responses = load_responses(config["sources"])
+    out, folder = tmp_path / "judge", tmp_path / "judge" / "agents" / "discover"
+    out.mkdir()
+    run.use_agents(*run.discover_jobs(config, responses, out), folder, per_file=3, seed=0)
+    files = sorted((folder / "jobs").glob("*.md"))
+    assert len(files) == 2  # 4 batches, 3 per file
+    keys = [line.split()[-1] for line in files[0].read_text().splitlines() if line.startswith("## Item ")]
+    assert len(keys) == 3
+    result = dict(factors=[dict(name="vivid", description="Uses imagery.", strongest=[])])
+    lines = [json.dumps(dict(key=k, result=result)) for k in keys] + ["not json", json.dumps(dict(key="b999", result=1))]
+    (folder / "results" / "000.jsonl").write_text("\n".join(lines) + "\n")
+    run.use_agents(*run.discover_jobs(config, responses, out), folder, per_file=3, seed=0)
+    assert len((out / "discovery.jsonl").read_text().splitlines()) == 3
+    assert [p.name for p in (folder / "jobs").glob("*.md")] == ["001.md"]  # numbered after the results
+    assert "## Item" in (folder / "jobs" / "001.md").read_text()
+
+
+def test_added_factors_are_scored_separately(tmp_path, capsys):
+    config = make_config(tmp_path)
+    responses = load_responses(config["sources"])
+    out = tmp_path / "judge"
+    out.mkdir()
+    (out / "lookup.json").write_text(json.dumps(
+        {rid: {k: v for k, v in r.items() if k != "answer"} for rid, r in responses.items()}))
+    (out / "factors.json").write_text(json.dumps([dict(id="vivid", description="Uses imagery.")]))
+    client = FakeJudge()
+    run.call_api(client, config["judge"], *run.score_jobs(config, responses, out))
+    factors = json.loads((out / "factors.json").read_text()) + [dict(id="terse", description="Is short.")]
+    (out / "factors.json").write_text(json.dumps(factors))
+    jobs, _ = run.score_jobs(config, responses, out)
+    assert len(jobs) == len(responses) and all(k.endswith("+1") for k in jobs)
+    assert all(set(schema["required"]) == {"terse"} for _, schema, _ in jobs.values())
+    run.call_api(client, config["judge"], *run.score_jobs(config, responses, out))
+    assert not run.score_jobs(config, responses, out)[0]
+    analyze(out)
+    assert len((out / "profiles.csv").read_text().splitlines()) == 1 + 3 * 2 * 2  # methods x books x factors
