@@ -1,0 +1,44 @@
+# Example for a new small corpus. Run from the repository root.
+# Prepare at least three books with at least three chunks each.
+model = "Qwen/Qwen3-4B-Base"
+data_dir = "data/demo-memoirs"
+run_root = "runs/demo"
+cache_dir = "runs/demo/stats-cache"
+heldout = false
+dtype = "bfloat16"
+seed = 0
+
+[weight]
+rho = [0.01]
+alpha = [0.10]
+beta = [0.10]
+pool = "balanced"
+standardize = true
+graded = false
+
+[activation]
+layers = [16]
+strengths = [3.0]
+normalize = true
+
+[gaas]
+# Small rank for a demo bundle; historical full runs used 16 and/or 32.
+k = [2]
+subspace = "chunks"
+batch_size = 2
+
+[lora]
+run_dir = "runs/demo/lora"
+rank = 8
+alpha = 32
+dropout = 0.05
+lr = 0.0004
+context = true
+
+[answer]
+prompt = "qa"
+do_sample = false
+repetition_penalty = 1.1
+max_new_tokens = 256
+capture_layers = [24]
+questions_files = ["questions/local-shortlist-questions.txt"]

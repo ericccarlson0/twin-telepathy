@@ -1,6 +1,6 @@
 # Pipeline Diagram
 
-The main steps of the pipeline in `PIPELINE.md`, with functions calls.
+Historical three-method integration diagram. See the [integration plan](pipeline-integration-plan.md) and the [current four-method pipeline guide](../pipeline.md).
 
 ```text
                         python -m twin.memoir_prep data/memoirs

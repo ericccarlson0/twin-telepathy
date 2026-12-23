@@ -1,0 +1,4 @@
+checkpoint,method,answers_per_condition,flags_penalty_1,flags_penalty_1_1
+Qwen3-4B-Base,activation,1950,301,21
+Qwen3-4B-Base,weight,1950,162,23
+Qwen3-4B-Base,lora,1950,255,17

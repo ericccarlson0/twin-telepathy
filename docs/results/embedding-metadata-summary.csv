@@ -1,0 +1,5 @@
+checkpoint,embedding,pc1_variance_pct,pc2_variance_pct,era_pc1,era_pc2,political_pc1,political_pc2,gender_pc1,gender_pc2,writer_pc1,writer_pc2
+Qwen3-4B-Base,content,5.6,4.1,.02,.08,.07,.02,.04,.11,.27,.05
+Qwen3-4B-Base,style,30.6,11.9,.36,.94,.41,.67,.21,.28,.57,.13
+Qwen3-4B,content,4.7,3.9,1.42,.36,1.06,.28,.51,.01,.31,.12
+Qwen3-4B,style,25.0,15.3,1.38,.57,.94,.51,.69,.02,.24,.24

@@ -1,0 +1,10 @@
+checkpoint,method,acceptability_percent,estimate_type
+Qwen3-4B,activation,9.0,reported
+Qwen3-4B,gaas,2.6,reported
+Qwen3-4B,lora,1.4,reported
+Qwen3-4B,weight,1.3,reported
+Qwen3-4B,random_control,0.6,reported
+Qwen3-4B-Base,activation,3.0,approximate
+Qwen3-4B-Base,gaas,3.0,approximate
+Qwen3-4B-Base,lora,3.0,approximate
+Qwen3-4B-Base,weight,1.5,reported

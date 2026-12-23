@@ -1,4 +1,6 @@
-# Pipeline
+# Historical pipeline integration plan
+
+This document records the original three-method integration proposal. See the [current pipeline guide](../pipeline.md) for executable commands.
 
 This doc covers getting contrastive weight steering, activation steering and LoRA onto one pipeline, adding as little to `main` as possible. The pipeline has three stages, run the same way for all three methods:
 

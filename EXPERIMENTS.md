@@ -26,3 +26,18 @@ A full experiment's `runs/<id>/` is kept in `gs://e4705-twin-results/runs/<id>/`
 | [pipeline1-base-gaas](experiments/pipeline1-base-gaas/README.md) | COMPLETE | all 50 books | pipeline1-gaas on Qwen3-4B-Base: GAAS (k = 16, L16, strength 3) on all 53 questions (pipeline1-base's stats; its own gradient pass) |
 | [pipeline1-base-gaas-discriminant](experiments/pipeline1-base-gaas-discriminant/README.md) | COMPLETE | all 50 books | pipeline1-base-gaas with the discriminant subspace (D23): GAAS (k = 16 and 32, L16, strength 3) on all 53 questions (pipeline1-base's stats; pipeline1-base-gaas's gradients) |
 | [pipeline1-gaas-discriminant](experiments/pipeline1-gaas-discriminant/README.md) | COMPLETE | all 50 books | pipeline1-gaas with the discriminant subspace (D23): GAAS (k = 16 and 32, L16, strength 3) on all 53 questions (pipeline1-gaas's stats and gradients) |
+| [pipeline1-base-lora-two-pass](experiments/pipeline1-base-lora-two-pass/README.md) | COMPLETE | all 50 books | Standalone two-pass LoRA training and 53-question generation |
+
+## Additional completed artifact runs
+
+These standalone runs have verified cloud outputs. Their artifact
+folders contain run settings and logs.
+
+| Run | Scope | Result |
+|---|---|---|
+| [gemma3-4b-pt-four-method](https://console.cloud.google.com/storage/browser/e4705-twin-results/runs/gemma3-4b-pt-four-method) | Gemma 3 4B pretrained, four methods, 50 books, 53 questions, two-pass LoRA | 10,600 personalized answers and 53 shared baseline answers |
+| [twin-posttrained-l16-s4-supplement](https://console.cloud.google.com/storage/browser/e4705-twin-results/runs/twin-posttrained-l16-s4-supplement) | Post-trained Qwen3-4B, activation layer 16, strength 4, 14 additional prompts | 700 personalized answers and 14 shared baseline answers |
+
+Judge exports also reside in the project artifact store. See the
+[public results notes](docs/results.md) for the historical 30-factor
+Qwen analysis used by the included figures.

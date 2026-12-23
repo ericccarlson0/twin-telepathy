@@ -1,4 +1,6 @@
-# Decisions made on the other branches
+# Historical branch integration decisions
+
+These notes record the original branch settings. See [team decisions](../../DECISIONS.md) and the [experiment registry](../../EXPERIMENTS.md) for later configurations.
 
 ## LoRA (Ray)
 
