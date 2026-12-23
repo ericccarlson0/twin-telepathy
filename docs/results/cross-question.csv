@@ -1,0 +1,9 @@
+method,direction,spearman,permutation_p
+activation,dev-to-heldout,0.6852923386024861,0.001
+activation,heldout-to-dev,0.7276265937025612,0.001
+gaas,dev-to-heldout,0.31060826918840617,0.001
+gaas,heldout-to-dev,0.3037080736257558,0.001
+lora,dev-to-heldout,0.005312671160226085,0.825
+lora,heldout-to-dev,0.1194208115956013,0.003
+weight,dev-to-heldout,0.012908324781609281,0.58
+weight,heldout-to-dev,0.04551558654863836,0.04
